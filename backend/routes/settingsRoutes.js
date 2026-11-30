@@ -135,6 +135,86 @@ router.patch("/features", async (req, res) => {
   }
 });
 
+// GET /api/settings/stagger — get staggered scheduling preferences
+router.get("/stagger", async (req, res) => {
+  try {
+    const user = await User.findById(req.userId).select("staggerSettings");
+    if (!user) return res.status(404).json({ message: "User not found" });
+    res.json({ staggerSettings: user.staggerSettings || {} });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// PUT /api/settings/stagger — update staggered scheduling preferences
+router.put("/stagger", async (req, res) => {
+  try {
+    const {
+      enabled,
+      minGapMinutes,
+      maxGapMinutes,
+      mode,
+      template,
+      customGapMinutes,
+    } = req.body;
+
+    const user = await User.findById(req.userId);
+    if (!user) return res.status(404).json({ message: "User not found" });
+
+    if (!user.staggerSettings) user.staggerSettings = {};
+
+    if (enabled !== undefined) {
+      if (typeof enabled !== "boolean") {
+        return res.status(400).json({ message: "enabled must be boolean" });
+      }
+      user.staggerSettings.enabled = enabled;
+    }
+
+    if (minGapMinutes !== undefined) {
+      const val = Number(minGapMinutes);
+      if (Number.isNaN(val) || val < 0 || val > 1440) {
+        return res.status(400).json({ message: "minGapMinutes must be 0-1440" });
+      }
+      user.staggerSettings.minGapMinutes = val;
+    }
+
+    if (maxGapMinutes !== undefined) {
+      const val = Number(maxGapMinutes);
+      if (Number.isNaN(val) || val < 0 || val > 1440) {
+        return res.status(400).json({ message: "maxGapMinutes must be 0-1440" });
+      }
+      user.staggerSettings.maxGapMinutes = val;
+    }
+
+    if (mode !== undefined) {
+      if (!["fixed", "random", "template"].includes(mode)) {
+        return res.status(400).json({ message: "mode must be 'fixed', 'random', or 'template'" });
+      }
+      user.staggerSettings.mode = mode;
+    }
+
+    if (template !== undefined) {
+      if (!["hourly", "2hourly", "4hourly", "custom"].includes(template)) {
+        return res.status(400).json({ message: "template must be 'hourly', '2hourly', '4hourly', or 'custom'" });
+      }
+      user.staggerSettings.template = template;
+    }
+
+    if (customGapMinutes !== undefined) {
+      const val = Number(customGapMinutes);
+      if (Number.isNaN(val) || val < 1 || val > 1440) {
+        return res.status(400).json({ message: "customGapMinutes must be 1-1440" });
+      }
+      user.staggerSettings.customGapMinutes = val;
+    }
+
+    await user.save();
+    res.json({ message: "Stagger settings updated", staggerSettings: user.staggerSettings });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
 // POST /api/settings/providers/test — test a provider key
 router.post("/providers/test", async (req, res) => {
   try {

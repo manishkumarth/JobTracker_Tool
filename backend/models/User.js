@@ -46,6 +46,17 @@ const userSchema = new mongoose.Schema(
       quickFill: { type: Boolean, default: true },    // LinkedIn quick fill
     },
 
+    // Staggered scheduling preferences (prevents spam detection when sending
+    // the same application from multiple accounts)
+    staggerSettings: {
+      enabled: { type: Boolean, default: true },           // enable staggered scheduling
+      minGapMinutes: { type: Number, default: 60 },        // minimum minutes between sends
+      maxGapMinutes: { type: Number, default: 120 },       // maximum minutes for random jitter
+      mode: { type: String, enum: ["fixed", "random", "template"], default: "random" }, // fixed gap, random within range, or template-based
+      template: { type: String, enum: ["hourly", "2hourly", "4hourly", "custom"], default: "hourly" }, // template for fixed gaps
+      customGapMinutes: { type: Number, default: 60 },     // custom gap when template is "custom"
+    },
+
     // AI provider keys (encrypted at rest)
     aiProviders: [{
       provider: { type: String, required: true }, // e.g. "openrouter", "openai", "gemini", "anthropic", "groq", "deepseek", "together"

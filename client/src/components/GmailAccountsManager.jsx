@@ -9,6 +9,10 @@ import {
   updateEmailAccount,
 } from "../api/emailAccounts.js";
 import {
+  getStaggerSettings,
+  saveStaggerSettings,
+} from "../api/settings.js";
+import {
   DEFAULT_TIMEZONE,
   QUICK_SCHEDULE_SLOTS,
   TIMEZONES,
@@ -41,6 +45,18 @@ export default function GmailAccountsManager() {
   const [editing, setEditing] = useState(null); // { id, address, label, appPassword, schedule* }
   const [customTime, setCustomTime] = useState(false);
 
+  // Staggered scheduling settings
+  const [staggerSettings, setStaggerSettings] = useState({
+    enabled: true,
+    minGapMinutes: 60,
+    maxGapMinutes: 120,
+    mode: "random",
+    template: "hourly",
+    customGapMinutes: 60,
+  });
+  const [staggerLoading, setStaggerLoading] = useState(false);
+  const [showStagger, setShowStagger] = useState(false);
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
@@ -52,6 +68,25 @@ export default function GmailAccountsManager() {
       setLoading(false);
     }
   }, []);
+
+  const loadStaggerSettings = useCallback(async () => {
+    setStaggerLoading(true);
+    try {
+      const data = await getStaggerSettings();
+      if (data.staggerSettings) {
+        setStaggerSettings((prev) => ({ ...prev, ...data.staggerSettings }));
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Failed to load stagger settings");
+    } finally {
+      setStaggerLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+    loadStaggerSettings();
+  }, [load, loadStaggerSettings]);
 
   useEffect(() => {
     load();
@@ -151,6 +186,29 @@ export default function GmailAccountsManager() {
       await refresh();
     } catch (err) {
       toast.error(err.response?.data?.message || "Failed to update account");
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const handleSaveStagger = async (e) => {
+    e.preventDefault();
+    setBusy("stagger");
+    try {
+      const payload = {
+        enabled: staggerSettings.enabled,
+        minGapMinutes: staggerSettings.minGapMinutes,
+        maxGapMinutes: staggerSettings.maxGapMinutes,
+        mode: staggerSettings.mode,
+        template: staggerSettings.template,
+        customGapMinutes: staggerSettings.customGapMinutes,
+      };
+      await saveStaggerSettings(payload);
+      toast.success("Stagger settings saved");
+      setShowStagger(false);
+      await loadStaggerSettings();
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Failed to save stagger settings");
     } finally {
       setBusy("");
     }
@@ -323,6 +381,181 @@ export default function GmailAccountsManager() {
           ))}
         </div>
       )}
+
+      {/* Staggered Scheduling Settings */}
+      <div className="rounded-xl border border-color p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <div>
+            <h3 className="text-sm font-bold text-primary">Staggered Scheduling (Anti-Spam)</h3>
+            <p className="text-xs text-muted">
+              When sending the same application from multiple accounts, space out the sends
+              so the recruiter doesn't receive all emails at the same time.
+            </p>
+          </div>
+          <button
+            onClick={() => setShowStagger((v) => !v)}
+            className="btn btn-secondary btn-sm shrink-0"
+          >
+            {showStagger ? "Hide settings" : "Configure stagger"}
+          </button>
+        </div>
+
+        {showStagger && (
+          <form onSubmit={handleSaveStagger} className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={staggerSettings.enabled}
+                  onChange={(e) => setStaggerSettings((s) => ({ ...s, enabled: e.target.checked }))}
+                  className="checkbox"
+                />
+                <span className="text-sm text-primary">Enable staggered scheduling</span>
+              </label>
+              <div className="sm:col-span-2 text-[11px] text-muted">
+                When disabled, all accounts send at their preferred time (may arrive simultaneously).
+              </div>
+            </div>
+
+            {staggerSettings.enabled && (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="text-[11px] text-muted block mb-1">Mode</label>
+                    <select
+                      className="input w-full text-sm"
+                      value={staggerSettings.mode}
+                      onChange={(e) => setStaggerSettings((s) => ({ ...s, mode: e.target.value }))}
+                    >
+                      <option value="fixed">Fixed gap per account</option>
+                      <option value="random">Random gap (min–max)</option>
+                      <option value="template">Template-based (1h, 2h, 4h…)</option>
+                    </select>
+                  </div>
+
+                  {staggerSettings.mode === "fixed" && (
+                    <div className="sm:col-span-2">
+                      <label className="text-[11px] text-muted block mb-1">Template</label>
+                      <select
+                        className="input w-full text-sm"
+                        value={staggerSettings.template}
+                        onChange={(e) => setStaggerSettings((s) => ({ ...s, template: e.target.value }))}
+                      >
+                        <option value="hourly">1 hour per account</option>
+                        <option value="2hourly">2 hours per account</option>
+                        <option value="4hourly">4 hours per account</option>
+                        <option value="custom">Custom minutes per account</option>
+                      </select>
+                    </div>
+                  )}
+
+                  {staggerSettings.mode === "random" && (
+                    <>
+                      <div>
+                        <label className="text-[11px] text-muted block mb-1">Min gap (minutes)</label>
+                        <input
+                          type="number"
+                          min="1"
+                          max="1440"
+                          className="input w-full text-sm"
+                          value={staggerSettings.minGapMinutes}
+                          onChange={(e) => setStaggerSettings((s) => ({ ...s, minGapMinutes: Number(e.target.value) || 1 }))}
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] text-muted block mb-1">Max gap (minutes)</label>
+                        <input
+                          type="number"
+                          min="1"
+                          max="1440"
+                          className="input w-full text-sm"
+                          value={staggerSettings.maxGapMinutes}
+                          onChange={(e) => setStaggerSettings((s) => ({ ...s, maxGapMinutes: Number(e.target.value) || 1 }))}
+                        />
+                      </div>
+                      <div className="sm:col-span-3 text-[11px] text-muted">
+                        Each account (after the first) gets a random delay between min and max minutes
+                        from the base scheduled time.
+                      </div>
+                    </>
+                  )}
+
+                  {staggerSettings.mode === "template" && (
+                    <>
+                      <div className="sm:col-span-2">
+                        <label className="text-[11px] text-muted block mb-1">Template</label>
+                        <select
+                          className="input w-full text-sm"
+                          value={staggerSettings.template}
+                          onChange={(e) => setStaggerSettings((s) => ({ ...s, template: e.target.value }))}
+                        >
+                          <option value="hourly">1 hour per account (1h, 2h, 3h…)</option>
+                          <option value="2hourly">2 hours per account (2h, 4h, 6h…)</option>
+                          <option value="4hourly">4 hours per account (4h, 8h, 12h…)</option>
+                          <option value="custom">Custom minutes per account</option>
+                        </select>
+                      </div>
+                      {(staggerSettings.template === "custom") && (
+                        <div className="sm:col-span-3">
+                          <label className="text-[11px] text-muted block mb-1">Custom gap per account (minutes)</label>
+                          <input
+                            type="number"
+                            min="1"
+                            max="1440"
+                            className="input w-full text-sm"
+                            value={staggerSettings.customGapMinutes}
+                            onChange={(e) => setStaggerSettings((s) => ({ ...s, customGapMinutes: Number(e.target.value) || 1 }))}
+                          />
+                        </div>
+                      )}
+                      <div className="sm:col-span-3 text-[11px] text-muted">
+                        Account 1 sends at base time, Account 2 at +1×gap, Account 3 at +2×gap, etc.
+                      </div>
+                    </>
+                  )}
+
+                  {(staggerSettings.mode === "fixed" && staggerSettings.template === "custom") && (
+                    <div className="sm:col-span-3">
+                      <label className="text-[11px] text-muted block mb-1">Custom gap per account (minutes)</label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="1440"
+                        className="input w-full text-sm"
+                        value={staggerSettings.customGapMinutes}
+                        onChange={(e) => setStaggerSettings((s) => ({ ...s, customGapMinutes: Number(e.target.value) || 1 }))}
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div className="rounded-xl bg-tertiary/60 p-3 text-[11px] text-muted leading-relaxed">
+                  <strong>How it works:</strong> The first account sends at its preferred time (or the earliest among all).
+                  Subsequent accounts are delayed by the configured gap. If a delayed time falls on a weekend
+                  (or Sunday for follow-ups), it moves to the next valid working day at that account's preferred time.
+                </div>
+
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowStagger(false)}
+                    className="btn btn-secondary btn-sm"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={busy === "stagger"}
+                    className="btn btn-primary btn-sm"
+                  >
+                    {busy === "stagger" ? "Saving…" : "Save stagger settings"}
+                  </button>
+                </div>
+              </>
+            )}
+          </form>
+        )}
+      </div>
 
       {editing && (
         <div className="modal-overlay" onClick={() => setEditing(null)}>
