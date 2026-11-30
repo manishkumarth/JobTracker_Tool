@@ -3,6 +3,7 @@
  * Coordinates all specialized agents and manages the application workflow.
  */
 
+import mongoose from "mongoose";
 import { AgentSession, AgentSettings, AgentJob } from "../models.js";
 import CandidateProfile from "../../models/CandidateProfile.js";
 import User from "../../models/User.js";
