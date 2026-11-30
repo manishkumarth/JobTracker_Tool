@@ -3,7 +3,7 @@
  * Coordinates all specialized agents and manages the application workflow.
  */
 
-import { AgentSession, AgentSettings } from "../models.js";
+import { AgentSession, AgentSettings, AgentJob } from "../models.js";
 import CandidateProfile from "../../models/CandidateProfile.js";
 import User from "../../models/User.js";
 import Application from "../../models/Application.js";
