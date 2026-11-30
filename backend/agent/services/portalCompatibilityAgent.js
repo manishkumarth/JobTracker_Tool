@@ -3,7 +3,7 @@
  * Detects and handles portal-specific application requirements and restrictions.
  */
 
-import AgentJob from "../models.js";
+import { AgentJob } from "../models.js";
 
 /**
  * Known portal capabilities (can be updated based on actual detection)
