@@ -11,6 +11,7 @@ import { isAdminUser } from "../constants.js";
 
 const pageNames = {
   "/dashboard": "Dashboard",
+  "/ai-agent": "AI Agent",
   "/applications": "Applications",
   "/companies": "Companies",
   "/contacts": "Contacts",

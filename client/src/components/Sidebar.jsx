@@ -18,6 +18,17 @@ const links = [
     ),
   },
   {
+    to: "/ai-agent",
+    label: "AI Agent",
+    icon: (
+      <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+        <rect x="3" y="3" width="14" height="14" rx="2" />
+        <path d="M10 7h.01M10 13h.01M7 10h6M14 7v6" />
+        <circle cx="10" cy="10" r="6" strokeWidth="0.5" />
+      </svg>
+    ),
+  },
+  {
     to: "/applications",
     label: "Applications",
     icon: (

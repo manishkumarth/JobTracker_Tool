@@ -1,0 +1,455 @@
+/**
+ * JobTrackr Local Browser Agent
+ * Runs on the user's Windows laptop and connects to the Vercel-hosted backend.
+ * Uses Playwright for browser automation with a dedicated profile.
+ *
+ * Security:
+ * - Never transfers browser cookies or portal passwords to the cloud
+ * - Uses short-lived session tokens
+ * - Only communicates with the configured backend URL
+ * - Restricts access to localhost for control commands
+ */
+
+import { chromium } from "playwright";
+import axios from "axios";
+import WebSocket from "ws";
+import dotenv from "dotenv";
+import fs from "fs";
+import path from "path";
+import os from "os";
+
+dotenv.config();
+
+const CONFIG = {
+  backendUrl: process.env.BACKEND_URL || "https://j-tracker-tool.vercel.app",
+  email: process.env.JOBTRACKR_EMAIL || "",
+  password: process.env.JOBTRACKR_PASSWORD || "",
+  browserProfilePath: process.env.BROWSER_PROFILE_PATH || path.join(os.homedir(), ".jobtrackr-browser-profile"),
+  heartbeatInterval: Number(process.env.HEARTBEAT_INTERVAL) || 30000,
+  commandTimeout: Number(process.env.COMMAND_TIMEOUT) || 120000,
+  controlPort: Number(process.env.CONTROL_PORT) || 3456,
+};
+
+// ──────────────────────────────────────────────────────────────────────────────
+// State
+// ──────────────────────────────────────────────────────────────────────────────
+let browser = null;
+let context = null;
+let page = null;
+let ws = null;
+let sessionId = null;
+let sessionToken = null;
+let agentId = null;
+let status = "disconnected";
+let currentJob = null;
+let heartbeatTimer = null;
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Utility functions
+// ──────────────────────────────────────────────────────────────────────────────
+function generateAgentId() {
+  return `agent-${os.hostname()}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function log(level, message, meta = {}) {
+  const timestamp = new Date().toISOString();
+  console.log(`[${timestamp}] [${level.toUpperCase()}] ${message}`, Object.keys(meta).length ? meta : "");
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Browser management
+// ──────────────────────────────────────────────────────────────────────────────
+async function launchBrowser() {
+  log("info", "Launching browser with dedicated profile");
+
+  // Ensure profile directory exists
+  if (!fs.existsSync(CONFIG.browserProfilePath)) {
+    fs.mkdirSync(CONFIG.browserProfilePath, { recursive: true });
+  }
+
+  try {
+    browser = await chromium.launchPersistentContext(CONFIG.browserProfilePath, {
+      headless: false, // User wants to see the browser
+      channel: "chrome", // Use installed Chrome if available
+      args: [
+        "--disable-blink-features=AutomationControlled",
+        "--disable-features=IsolateOrigins,site-per-process",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--start-maximized",
+      ],
+      viewport: null,
+    });
+
+    // Get or create the first page
+    const pages = browser.pages();
+    page = pages.length > 0 ? pages[0] : await browser.newPage();
+
+    // Add anti-detection
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "webdriver", { get: () => undefined });
+      window.chrome = { runtime: {} };
+    });
+
+    log("info", "Browser launched successfully");
+    return true;
+  } catch (err) {
+    log("error", "Failed to launch browser", { error: err.message });
+    return false;
+  }
+}
+
+async function closeBrowser() {
+  if (browser) {
+    await browser.close();
+    browser = null;
+    page = null;
+    log("info", "Browser closed");
+  }
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Backend communication
+// ──────────────────────────────────────────────────────────────────────────────
+async function authenticate() {
+  try {
+    const response = await axios.post(`${CONFIG.backendUrl}/api/auth/login`, {
+      email: CONFIG.email,
+      password: CONFIG.password,
+    });
+
+    const token = response.data.token;
+    log("info", "Authenticated with backend");
+    return token;
+  } catch (err) {
+    log("error", "Authentication failed", { error: err.message });
+    return null;
+  }
+}
+
+async function startSession(authToken, capabilities) {
+  try {
+    const response = await axios.post(
+      `${CONFIG.backendUrl}/api/agent/session/start`,
+      { agentId, capabilities },
+      { headers: { Authorization: `Bearer ${authToken}` } }
+    );
+
+    sessionId = response.data.sessionId;
+    sessionToken = response.data.token;
+    log("info", "Session started", { sessionId });
+    return response.data;
+  } catch (err) {
+    log("error", "Failed to start session", { error: err.message });
+    return null;
+  }
+}
+
+async function sendHeartbeat() {
+  if (!sessionId) return;
+
+  try {
+    const response = await axios.post(
+      `${CONFIG.backendUrl}/api/agent/session/heartbeat`,
+      { sessionId, currentJob },
+      { headers: { Authorization: `Bearer ${sessionToken}` } }
+    );
+
+    if (response.data.shouldStop) {
+      log("info", "Received stop command from backend");
+      await stopAgent();
+    } else if (response.data.shouldPause) {
+      status = "paused";
+      log("info", "Agent paused by backend");
+    } else if (status === "paused" && !response.data.shouldPause) {
+      status = "running";
+      log("info", "Agent resumed");
+    }
+  } catch (err) {
+    log("error", "Heartbeat failed", { error: err.message });
+    // Try to reconnect
+    if (status !== "disconnected") {
+      await reconnect();
+    }
+  }
+}
+
+async function endSession(reason) {
+  if (!sessionId) return;
+
+  try {
+    await axios.post(
+      `${CONFIG.backendUrl}/api/agent/session/end`,
+      { sessionId, reason },
+      { headers: { Authorization: `Bearer ${sessionToken}` } }
+    );
+    log("info", "Session ended", { reason });
+  } catch (err) {
+    log("error", "Failed to end session", { error: err.message });
+  }
+
+  sessionId = null;
+  sessionToken = null;
+}
+
+async function reconnect() {
+  log("info", "Attempting to reconnect...");
+  status = "disconnected";
+
+  // Wait before reconnecting
+  await new Promise((resolve) => setTimeout(resolve, 5000));
+
+  const authToken = await authenticate();
+  if (authToken) {
+    const capabilities = await getCapabilities();
+    const session = await startSession(authToken, capabilities);
+    if (session) {
+      status = "ready";
+      log("info", "Reconnected successfully");
+      return true;
+    }
+  }
+
+  log("error", "Reconnection failed");
+  return false;
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Capabilities detection
+// ──────────────────────────────────────────────────────────────────────────────
+async function getCapabilities() {
+  let playwrightVersion = "unknown";
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "node_modules", "playwright", "package.json"), "utf8"));
+    playwrightVersion = pkg.version;
+  } catch (err) {
+    // Ignore
+  }
+
+  return {
+    portals: ["naukri", "linkedin", "indeed"],
+    maxConcurrentTabs: 3,
+    playwrightVersion,
+    nodeVersion: process.version,
+    os: `${os.type()} ${os.release()}`,
+  };
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Job discovery (runs on local browser)
+// ──────────────────────────────────────────────────────────────────────────────
+async function discoverJobsFromPortal(portal, keyword, location, maxResults) {
+  if (!page) return [];
+
+  log("info", `Discovering jobs on ${portal}`, { keyword, location });
+  const jobs = [];
+
+  try {
+    let url;
+    switch (portal) {
+      case "naukri":
+        url = `https://www.naukri.com/${encodeURIComponent(keyword)}-jobs-in-${encodeURIComponent(location)}`;
+        break;
+      case "linkedin":
+        url = `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(keyword)}&location=${encodeURIComponent(location)}`;
+        break;
+      case "indeed":
+        url = `https://www.indeed.co.in/jobs?q=${encodeURIComponent(keyword)}&l=${encodeURIComponent(location)}`;
+        break;
+      default:
+        return jobs;
+    }
+
+    await page.goto(url, { waitUntil: "networkidle", timeout: 30000 });
+    await page.waitForTimeout(2000); // Wait for dynamic content
+
+    // Portal-specific scraping would go here
+    // For now, return empty array - the actual scraping logic
+    // should be implemented based on each portal's DOM structure
+
+    log("info", `Found ${jobs.length} jobs on ${portal}`);
+    return jobs;
+  } catch (err) {
+    log("error", `Failed to discover jobs on ${portal}`, { error: err.message });
+    return [];
+  }
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Control commands (from local HTTP server)
+// ──────────────────────────────────────────────────────────────────────────────
+import http from "http";
+
+function startControlServer() {
+  const server = http.createServer(async (req, res) => {
+    // Only allow localhost
+    const remoteAddress = req.socket.remoteAddress;
+    if (remoteAddress !== "127.0.0.1" && remoteAddress !== "::1" && remoteAddress !== "::ffff:127.0.0.1") {
+      res.writeHead(403, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Access denied" }));
+      return;
+    }
+
+    if (req.method === "GET" && req.url === "/status") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ status, sessionId, agentId, currentJob }));
+      return;
+    }
+
+    if (req.method === "POST" && req.url === "/start") {
+      await startAgent();
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ success: true, status }));
+      return;
+    }
+
+    if (req.method === "POST" && req.url === "/stop") {
+      await stopAgent();
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ success: true, status }));
+      return;
+    }
+
+    if (req.method === "POST" && req.url === "/pause") {
+      status = "paused";
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ success: true, status }));
+      return;
+    }
+
+    if (req.method === "POST" && req.url === "/resume") {
+      status = "running";
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ success: true, status }));
+      return;
+    }
+
+    res.writeHead(404, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: "Not found" }));
+  });
+
+  server.listen(CONFIG.controlPort, "127.0.0.1", () => {
+    log("info", `Control server running on http://127.0.0.1:${CONFIG.controlPort}`);
+  });
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Agent lifecycle
+// ──────────────────────────────────────────────────────────────────────────────
+async function startAgent() {
+  if (status === "running") {
+    log("info", "Agent already running");
+    return;
+  }
+
+  log("info", "Starting agent...");
+
+  // Authenticate
+  const authToken = await authenticate();
+  if (!authToken) {
+    log("error", "Cannot start without authentication");
+    return;
+  }
+
+  // Launch browser
+  const browserLaunched = await launchBrowser();
+  if (!browserLaunched) {
+    log("error", "Cannot start without browser");
+    return;
+  }
+
+  // Get capabilities
+  const capabilities = await getCapabilities();
+
+  // Start session
+  const session = await startSession(authToken, capabilities);
+  if (!session) {
+    log("error", "Cannot start without session");
+    await closeBrowser();
+    return;
+  }
+
+  // Start heartbeat
+  heartbeatTimer = setInterval(sendHeartbeat, CONFIG.heartbeatInterval);
+
+  status = "running";
+  log("info", "Agent started successfully", { sessionId });
+}
+
+async function stopAgent() {
+  log("info", "Stopping agent...");
+
+  if (heartbeatTimer) {
+    clearInterval(heartbeatTimer);
+    heartbeatTimer = null;
+  }
+
+  await endSession("Agent stopped by user");
+
+  await closeBrowser();
+
+  status = "stopped";
+  log("info", "Agent stopped");
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Main
+// ──────────────────────────────────────────────────────────────────────────────
+async function main() {
+  log("info", "JobTrackr Local Browser Agent starting...");
+  log("info", `Backend URL: ${CONFIG.backendUrl}`);
+  log("info", `Browser profile: ${CONFIG.browserProfilePath}`);
+
+  if (!CONFIG.email || !CONFIG.password) {
+    log("error", "JOBTRACKR_EMAIL and JOBTRACKR_PASSWORD must be set in .env");
+    process.exit(1);
+  }
+
+  agentId = generateAgentId();
+  log("info", `Agent ID: ${agentId}`);
+
+  // Start control server
+  startControlServer();
+
+  // Start agent if auto-start is enabled (check backend settings)
+  try {
+    const authToken = await authenticate();
+    if (authToken) {
+      const settingsResponse = await axios.get(`${CONFIG.backendUrl}/api/agent/settings`, {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const settings = settingsResponse.data;
+      if (settings?.localAgent?.autoStart) {
+        log("info", "Auto-start enabled, starting agent...");
+        await startAgent();
+      } else {
+        log("info", "Auto-start disabled. Use control server or start manually.");
+        status = "ready";
+      }
+    }
+  } catch (err) {
+    log("error", "Failed to check auto-start setting", { error: err.message });
+    status = "ready";
+  }
+
+  // Handle graceful shutdown
+  process.on("SIGINT", async () => {
+    log("info", "Received SIGINT, shutting down...");
+    await stopAgent();
+    process.exit(0);
+  });
+
+  process.on("SIGTERM", async () => {
+    log("info", "Received SIGTERM, shutting down...");
+    await stopAgent();
+    process.exit(0);
+  });
+
+  log("info", "Agent initialized. Waiting for commands...");
+  log("info", `Control API: http://127.0.0.1:${CONFIG.controlPort}/status`);
+}
+
+main().catch((err) => {
+  log("error", "Fatal error", { error: err.message });
+  process.exit(1);
+});

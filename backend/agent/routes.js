@@ -1,0 +1,439 @@
+import express from "express";
+import crypto from "crypto";
+import authMiddleware from "../middleware/auth.js";
+import { requireFeature } from "../middleware/featureGuard.js";
+import { AgentSession, AgentJob, AgentSettings } from "./models.js";
+import orchestrator from "./services/orchestratorAgent.js";
+import jobDiscoveryAgent from "./services/jobDiscoveryAgent.js";
+import resumeSelectionAgent from "./services/resumeSelectionAgent.js";
+import portalCompatibilityAgent from "./services/portalCompatibilityAgent.js";
+import applicationAssistanceAgent from "./services/applicationAssistanceAgent.js";
+
+const router = express.Router();
+router.use(authMiddleware);
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Agent Session Management (for local browser agent)
+// ──────────────────────────────────────────────────────────────────────────────
+
+// POST /api/agent/session/start — Local agent registers itself
+router.post("/session/start", async (req, res) => {
+  try {
+    const { agentId, capabilities } = req.body;
+    if (!agentId) return res.status(400).json({ message: "agentId is required" });
+
+    // Generate short-lived token for this session
+    const token = crypto.randomBytes(32).toString("hex");
+    const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+
+    const session = await orchestrator.createAgentSession({
+      userId: req.userId,
+      agentId,
+      capabilities: capabilities || {},
+      tokenHash,
+    });
+
+    res.json({
+      sessionId: session._id,
+      token, // Only returned once - local agent must store it
+      heartbeatInterval: 30000,
+      commandTimeout: 120000,
+    });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// POST /api/agent/session/heartbeat — Local agent sends heartbeat
+router.post("/session/heartbeat", async (req, res) => {
+  try {
+    const { sessionId, currentJob } = req.body;
+    if (!sessionId) return res.status(400).json({ message: "sessionId is required" });
+
+    const session = await orchestrator.updateSessionHeartbeat(sessionId, currentJob);
+    if (!session) return res.status(404).json({ message: "Session not found" });
+
+    // Check if session should be stopped/paused
+    const settings = await AgentSettings.findOne({ owner: req.userId });
+    const shouldStop = session.status === "stopped" || (settings?.localAgent?.enabled === false);
+
+    res.json({
+      sessionId: session._id,
+      status: session.status,
+      shouldStop,
+      shouldPause: session.status === "paused",
+    });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// POST /api/agent/session/end — Local agent disconnects
+router.post("/session/end", async (req, res) => {
+  try {
+    const { sessionId, reason } = req.body;
+    if (!sessionId) return res.status(400).json({ message: "sessionId is required" });
+
+    await orchestrator.updateSessionStatus(sessionId, "disconnected", reason || "Agent disconnected");
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// POST /api/agent/session/report-jobs — Local agent reports discovered jobs
+router.post("/session/report-jobs", async (req, res) => {
+  try {
+    const { sessionId, jobs } = req.body;
+    if (!sessionId || !Array.isArray(jobs)) {
+      return res.status(400).json({ message: "sessionId and jobs array required" });
+    }
+
+    const results = await orchestrator.processDiscoveredJobsFromAgent({
+      userId: req.userId,
+      sessionId,
+      rawJobs: jobs,
+    });
+
+    res.json({ success: true, results });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// POST /api/agent/session/report-capabilities — Local agent reports portal capabilities
+router.post("/session/report-capabilities", async (req, res) => {
+  try {
+    const { jobId, capabilities } = req.body;
+    if (!jobId || !capabilities) {
+      return res.status(400).json({ message: "jobId and capabilities required" });
+    }
+
+    await portalCompatibilityAgent.updateJobCapabilities(jobId, capabilities);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// POST /api/agent/session/report-application-result — Local agent reports application result
+router.post("/session/report-application-result", async (req, res) => {
+  try {
+    const { jobId, status, confirmation, error } = req.body;
+    if (!jobId || !status) {
+      return res.status(400).json({ message: "jobId and status required" });
+    }
+
+    const job = await AgentJob.findOne({ _id: jobId, owner: req.userId });
+    if (!job) return res.status(404).json({ message: "Job not found" });
+
+    job.status = status;
+    if (confirmation) job.submissionConfirmation = confirmation;
+    if (error) job.errorMessage = error;
+    if (status === "SUBMITTED") job.appliedAt = new Date();
+    await job.save();
+
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Dashboard & Control (for frontend)
+// ──────────────────────────────────────────────────────────────────────────────
+
+// GET /api/agent/dashboard — Get agent dashboard data
+router.get("/dashboard", async (req, res) => {
+  try {
+    const data = await orchestrator.getAgentDashboardData(req.userId);
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// POST /api/agent/control — Control agent (start, pause, resume, stop)
+router.post("/control", async (req, res) => {
+  try {
+    const { action } = req.body;
+    if (!["start", "pause", "resume", "stop"].includes(action)) {
+      return res.status(400).json({ message: "Invalid action" });
+    }
+
+    // Find active session
+    const session = await AgentSession.findOne({
+      owner: req.userId,
+      status: { $in: ["connecting", "ready", "running", "paused"] },
+    }).sort({ createdAt: -1 });
+
+    if (!session) {
+      return res.status(404).json({ message: "No active agent session found" });
+    }
+
+    let newStatus;
+    switch (action) {
+      case "start":
+      case "resume":
+        newStatus = "running";
+        break;
+      case "pause":
+        newStatus = "paused";
+        break;
+      case "stop":
+        newStatus = "stopped";
+        break;
+    }
+
+    await orchestrator.updateSessionStatus(session._id, newStatus);
+    res.json({ success: true, status: newStatus });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// POST /api/agent/run-cycle — Manually trigger orchestrator cycle
+router.post("/run-cycle", async (req, res) => {
+  try {
+    const session = await AgentSession.findOne({
+      owner: req.userId,
+      status: "running",
+    }).sort({ createdAt: -1 });
+
+    if (!session) {
+      return res.status(404).json({ message: "No running agent session found" });
+    }
+
+    const results = await orchestrator.runOrchestratorCycle({ userId: req.userId, sessionId: session._id });
+    res.json(results);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Job Management
+// ──────────────────────────────────────────────────────────────────────────────
+
+// GET /api/agent/jobs — List agent jobs with filters
+router.get("/jobs", async (req, res) => {
+  try {
+    const {
+      status,
+      portal,
+      minScore,
+      maxScore,
+      page = 1,
+      limit = 20,
+      sort = "-createdAt",
+    } = req.query;
+
+    const query = { owner: req.userId };
+    if (status) query.status = status;
+    if (portal) query.portal = portal;
+    if (minScore || maxScore) {
+      query.matchScore = {};
+      if (minScore) query.matchScore.$gte = Number(minScore);
+      if (maxScore) query.matchScore.$lte = Number(maxScore);
+    }
+
+    const jobs = await AgentJob.find(query)
+      .sort(sort)
+      .skip((Number(page) - 1) * Number(limit))
+      .limit(Number(limit))
+      .lean();
+
+    const total = await AgentJob.countDocuments(query);
+
+    res.json({
+      jobs,
+      pagination: {
+        page: Number(page),
+        limit: Number(limit),
+        total,
+        pages: Math.ceil(total / Number(limit)),
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// GET /api/agent/jobs/:id — Get single job details
+router.get("/jobs/:id", async (req, res) => {
+  try {
+    const job = await AgentJob.findOne({ _id: req.params.id, owner: req.userId }).lean();
+    if (!job) return res.status(404).json({ message: "Job not found" });
+    res.json(job);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// POST /api/agent/jobs/:id/approve — Approve job for application
+router.post("/jobs/:id/approve", async (req, res) => {
+  try {
+    const { approved, rejectionReason } = req.body;
+    if (typeof approved !== "boolean") {
+      return res.status(400).json({ message: "approved must be boolean" });
+    }
+
+    const job = await orchestrator.approveJob({
+      userId: req.userId,
+      jobId: req.params.id,
+      approved,
+      rejectionReason,
+    });
+
+    res.json(job);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// POST /api/agent/jobs/bulk-approve — Bulk approve jobs
+router.post("/jobs/bulk-approve", async (req, res) => {
+  try {
+    const { jobIds } = req.body;
+    if (!Array.isArray(jobIds) || jobIds.length === 0) {
+      return res.status(400).json({ message: "jobIds array required" });
+    }
+
+    const results = await orchestrator.bulkApproveJobs({ userId: req.userId, jobIds });
+    res.json(results);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// PATCH /api/agent/jobs/:id/status — Update job status manually
+router.patch("/jobs/:id/status", async (req, res) => {
+  try {
+    const { status } = req.body;
+    if (!status) return res.status(400).json({ message: "status required" });
+
+    const job = await orchestrator.updateJobStatus({ userId: req.userId, jobId: req.params.id, status });
+    res.json(job);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// GET /api/agent/jobs/:id/resume-recommendations — Get resume recommendations for a job
+router.get("/jobs/:id/resume-recommendations", async (req, res) => {
+  try {
+    const job = await AgentJob.findOne({ _id: req.params.id, owner: req.userId });
+    if (!job) return res.status(404).json({ message: "Job not found" });
+
+    const profile = await orchestrator.getCandidateProfile(req.userId);
+    const userProviders = await orchestrator.getUserProviders(req.userId);
+
+    const recommendations = await resumeSelectionAgent.getResumeRecommendations({
+      userId: req.userId,
+      job,
+      profile,
+      userProviders,
+    });
+
+    res.json({ recommendations });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// POST /api/agent/jobs/:id/select-resume — Manually select resume for a job
+router.post("/jobs/:id/select-resume", async (req, res) => {
+  try {
+    const { resumeId } = req.body;
+    if (!resumeId) return res.status(400).json({ message: "resumeId required" });
+
+    const job = await AgentJob.findOne({ _id: req.params.id, owner: req.userId });
+    if (!job) return res.status(404).json({ message: "Job not found" });
+
+    const profile = await orchestrator.getCandidateProfile(req.userId);
+    const resume = profile.resumes.find((r) => String(r._id) === String(resumeId));
+    if (!resume) return res.status(404).json({ message: "Resume not found" });
+
+    job.selectedResumeId = resume._id;
+    job.resumeSelectionMode = "manual";
+    job.resumeSelectionReason = "Manually selected";
+    job.status = "READY_FOR_REVIEW";
+    await job.save();
+
+    res.json(job);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Settings
+// ──────────────────────────────────────────────────────────────────────────────
+
+// GET /api/agent/settings — Get agent settings
+router.get("/settings", async (req, res) => {
+  try {
+    const settings = await orchestrator.getOrCreateAgentSettings(req.userId);
+    res.json(settings);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// PUT /api/agent/settings — Update agent settings
+router.put("/settings", async (req, res) => {
+  try {
+    const settings = await orchestrator.getOrCreateAgentSettings(req.userId);
+
+    // Update allowed fields
+    const allowedSections = ["discovery", "matching", "resumeSelection", "application", "portalRestrictions", "localAgent", "notifications"];
+    for (const section of allowedSections) {
+      if (req.body[section] !== undefined) {
+        settings[section] = { ...settings[section], ...req.body[section] };
+      }
+    }
+
+    await settings.save();
+    res.json({ message: "Settings updated", settings });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Activity Logs
+// ──────────────────────────────────────────────────────────────────────────────
+
+// GET /api/agent/activity — Get recent activity across all jobs
+router.get("/activity", async (req, res) => {
+  try {
+    const { limit = 50 } = req.query;
+
+    const jobs = await AgentJob.find({ owner: req.userId })
+      .select("activity title company portal status createdAt")
+      .sort({ "activity.at": -1 })
+      .limit(Number(limit) * 5) // Get more to flatten
+      .lean();
+
+    const activities = [];
+    for (const job of jobs) {
+      for (const act of job.activity || []) {
+        activities.push({
+          jobId: job._id,
+          jobTitle: job.title,
+          company: job.company,
+          portal: job.portal,
+          jobStatus: job.status,
+          ...act,
+        });
+      }
+    }
+
+    activities.sort((a, b) => new Date(b.at) - new Date(a.at));
+    res.json({ activities: activities.slice(0, Number(limit)) });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+export default router;

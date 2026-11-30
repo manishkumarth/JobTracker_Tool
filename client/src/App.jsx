@@ -2,6 +2,7 @@ import { Routes, Route, Navigate } from "react-router-dom";
 import Login from "./pages/Login.jsx";
 import Signup from "./pages/Signup.jsx";
 import Dashboard from "./pages/Dashboard.jsx";
+import AIAgent from "./pages/AIAgent.jsx";
 import Applications from "./pages/Applications.jsx";
 import ApplicationDetail from "./pages/ApplicationDetail.jsx";
 import Companies from "./pages/Companies.jsx";
@@ -44,6 +45,7 @@ export default function App() {
           }
         >
           <Route path="/dashboard" element={<Dashboard />} />
+          <Route path="/ai-agent" element={<AIAgent />} />
           <Route path="/applications" element={<Applications />} />
           <Route path="/applications/:id" element={<ApplicationDetail />} />
           <Route path="/companies" element={<Companies />} />
