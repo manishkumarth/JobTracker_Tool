@@ -43,6 +43,7 @@ let page = null;
 let ws = null;
 let sessionId = null;
 let sessionToken = null;
+let authToken = null; // JWT token for API auth
 let agentId = null;
 let status = "disconnected";
 let currentJob = null;
@@ -122,21 +123,21 @@ async function authenticate() {
       password: CONFIG.password,
     });
 
-    const token = response.data.token;
+    authToken = response.data.token;
     log("info", "Authenticated with backend");
-    return token;
+    return authToken;
   } catch (err) {
     log("error", "Authentication failed", { error: err.message });
     return null;
   }
 }
 
-async function startSession(authToken, capabilities) {
+async function startSession(authTokenParam, capabilities) {
   try {
     const response = await axios.post(
       `${CONFIG.backendUrl}/api/agent/session/start`,
       { agentId, capabilities },
-      { headers: { Authorization: `Bearer ${authToken}` } }
+      { headers: { Authorization: `Bearer ${authTokenParam}` } }
     );
 
     sessionId = response.data.sessionId;
@@ -156,7 +157,7 @@ async function sendHeartbeat() {
     const response = await axios.post(
       `${CONFIG.backendUrl}/api/agent/session/heartbeat`,
       { sessionId, currentJob },
-      { headers: { Authorization: `Bearer ${sessionToken}` } }
+      { headers: { Authorization: `Bearer ${authToken}` } }
     );
 
     // If backend says we should be running but we're not, start the agent
@@ -189,7 +190,7 @@ async function endSession(reason) {
     await axios.post(
       `${CONFIG.backendUrl}/api/agent/session/end`,
       { sessionId, reason },
-      { headers: { Authorization: `Bearer ${sessionToken}` } }
+      { headers: { Authorization: `Bearer ${authToken}` } }
     );
     log("info", "Session ended", { reason });
   } catch (err) {
@@ -207,7 +208,7 @@ async function reconnect() {
   // Wait before reconnecting
   await new Promise((resolve) => setTimeout(resolve, 5000));
 
-  const authToken = await authenticate();
+  await authenticate();
   if (authToken) {
     const capabilities = await getCapabilities();
     const session = await startSession(authToken, capabilities);
@@ -353,7 +354,7 @@ async function startAgent() {
   log("info", "Starting agent...");
 
   // Authenticate
-  const authToken = await authenticate();
+  await authenticate();
   if (!authToken) {
     log("error", "Cannot start without authentication");
     return;
@@ -385,7 +386,7 @@ async function startAgent() {
     await axios.patch(
       `${CONFIG.backendUrl}/api/agent/session/${sessionId}/status`,
       { status: "running" },
-      { headers: { Authorization: `Bearer ${sessionToken}` } }
+      { headers: { Authorization: `Bearer ${authToken}` } }
     ).catch(() => {});
   }
 
@@ -430,7 +431,7 @@ async function main() {
 
   // Authenticate and create session
   try {
-    const authToken = await authenticate();
+    await authenticate();
     if (authToken) {
       // Get capabilities
       const capabilities = await getCapabilities();
