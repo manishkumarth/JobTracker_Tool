@@ -159,7 +159,11 @@ async function sendHeartbeat() {
       { headers: { Authorization: `Bearer ${sessionToken}` } }
     );
 
-    if (response.data.shouldStop) {
+    // If backend says we should be running but we're not, start the agent
+    if (response.data.status === "running" && status !== "running") {
+      log("info", "Backend requested agent start, launching browser...");
+      await startAgent();
+    } else if (response.data.shouldStop) {
       log("info", "Received stop command from backend");
       await stopAgent();
     } else if (response.data.shouldPause) {
@@ -355,26 +359,35 @@ async function startAgent() {
     return;
   }
 
-  // Launch browser
-  const browserLaunched = await launchBrowser();
-  if (!browserLaunched) {
-    log("error", "Cannot start without browser");
-    return;
+  // Launch browser (if not already running)
+  if (!browser) {
+    const browserLaunched = await launchBrowser();
+    if (!browserLaunched) {
+      log("error", "Cannot start without browser");
+      return;
+    }
   }
 
   // Get capabilities
   const capabilities = await getCapabilities();
 
-  // Start session
-  const session = await startSession(authToken, capabilities);
-  if (!session) {
-    log("error", "Cannot start without session");
-    await closeBrowser();
-    return;
+  // Launch browser (if not already running)
+  if (!browser) {
+    const browserLaunched = await launchBrowser();
+    if (!browserLaunched) {
+      log("error", "Cannot start without browser");
+      return;
+    }
   }
 
-  // Start heartbeat
-  heartbeatTimer = setInterval(sendHeartbeat, CONFIG.heartbeatInterval);
+  // Update session status to running (session already exists from ready state)
+  if (sessionId) {
+    await axios.patch(
+      `${CONFIG.backendUrl}/api/agent/session/${sessionId}/status`,
+      { status: "running" },
+      { headers: { Authorization: `Bearer ${sessionToken}` } }
+    ).catch(() => {});
+  }
 
   status = "running";
   log("info", "Agent started successfully", { sessionId });
@@ -415,10 +428,24 @@ async function main() {
   // Start control server
   startControlServer();
 
-  // Start agent if auto-start is enabled (check backend settings)
+  // Authenticate and create session
   try {
     const authToken = await authenticate();
     if (authToken) {
+      // Get capabilities
+      const capabilities = await getCapabilities();
+
+      // Create a session even when auto-start is disabled, so the dashboard
+      // can find it and start the agent remotely.
+      const session = await startSession(authToken, capabilities);
+      if (session) {
+        // Start heartbeat even in "ready" state
+        heartbeatTimer = setInterval(sendHeartbeat, CONFIG.heartbeatInterval);
+        status = "ready";
+        log("info", "Session created. Agent ready for commands from dashboard.");
+      }
+
+      // Check auto-start setting
       const settingsResponse = await axios.get(`${CONFIG.backendUrl}/api/agent/settings`, {
         headers: { Authorization: `Bearer ${authToken}` },
       });
@@ -427,12 +454,11 @@ async function main() {
         log("info", "Auto-start enabled, starting agent...");
         await startAgent();
       } else {
-        log("info", "Auto-start disabled. Use control server or start manually.");
-        status = "ready";
+        log("info", "Auto-start disabled. Start from dashboard or control API.");
       }
     }
   } catch (err) {
-    log("error", "Failed to check auto-start setting", { error: err.message });
+    log("error", "Failed to initialize agent", { error: err.message });
     status = "ready";
   }
 
