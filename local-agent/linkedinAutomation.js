@@ -13,7 +13,8 @@
  */
 export async function searchLinkedInJobs(page, keyword, location, maxResults = 20) {
   const jobs = [];
-  const searchUrl = `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(keyword)}&location=${encodeURIComponent(location)}&f_TPR=r86400&sortBy=DD`;
+  // f_AL=true filters for Easy Apply jobs only
+  const searchUrl = `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(keyword)}&location=${encodeURIComponent(location)}&f_TPR=r86400&f_AL=true&sortBy=DD`;
 
   try {
     await page.goto(searchUrl, { waitUntil: "domcontentloaded", timeout: 30000 });

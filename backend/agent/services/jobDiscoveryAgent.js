@@ -26,7 +26,8 @@ function buildSearchUrls(portal, settings, profile) {
           url = `https://www.naukri.com/${encodeURIComponent(keyword)}-jobs-in-${encodeURIComponent(location)}`;
           break;
         case "linkedin":
-          url = `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(keyword)}&location=${encodeURIComponent(location)}`;
+          // f_AL=true filters for Easy Apply jobs only
+          url = `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(keyword)}&location=${encodeURIComponent(location)}&f_AL=true`;
           break;
         case "indeed":
           url = `https://www.indeed.co.in/jobs?q=${encodeURIComponent(keyword)}&l=${encodeURIComponent(location)}`;
