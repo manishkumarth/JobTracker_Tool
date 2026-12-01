@@ -369,6 +369,19 @@ async function startAgent() {
     }
   }
 
+  // Update session status to running in the backend
+  if (sessionId && authToken) {
+    try {
+      await axios.patch(
+        `${CONFIG.backendUrl}/api/agent/session/status`,
+        { sessionId, status: "running" },
+        { headers: { Authorization: `Bearer ${authToken}` } }
+      );
+    } catch (err) {
+      log("warn", "Failed to update session status", { error: err.message });
+    }
+  }
+
   // Get capabilities
   const capabilities = await getCapabilities();
 
@@ -378,6 +391,19 @@ async function startAgent() {
     if (!browserLaunched) {
       log("error", "Cannot start without browser");
       return;
+    }
+  }
+
+  // Update session status to running in the backend
+  if (sessionId && authToken) {
+    try {
+      await axios.patch(
+        `${CONFIG.backendUrl}/api/agent/session/status`,
+        { sessionId, status: "running" },
+        { headers: { Authorization: `Bearer ${authToken}` } }
+      );
+    } catch (err) {
+      log("warn", "Failed to update session status", { error: err.message });
     }
   }
 

@@ -68,6 +68,29 @@ router.post("/session/heartbeat", async (req, res) => {
   }
 });
 
+// PATCH /api/agent/session/status — Local agent updates its session status
+router.patch("/session/status", async (req, res) => {
+  try {
+    const { sessionId, status } = req.body;
+    if (!sessionId || !status) {
+      return res.status(400).json({ message: "sessionId and status required" });
+    }
+    const validStatuses = ["connecting", "ready", "running", "paused", "stopped", "error", "disconnected"];
+    if (!validStatuses.includes(status)) {
+      return res.status(400).json({ message: "Invalid status" });
+    }
+    const session = await AgentSession.findOneAndUpdate(
+      { _id: sessionId, owner: req.userId },
+      { $set: { status } },
+      { new: true }
+    );
+    if (!session) return res.status(404).json({ message: "Session not found" });
+    res.json({ success: true, status: session.status });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
 // POST /api/agent/session/end — Local agent disconnects
 router.post("/session/end", async (req, res) => {
   try {
