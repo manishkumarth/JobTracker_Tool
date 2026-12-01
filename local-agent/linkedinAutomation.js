@@ -19,8 +19,27 @@ export async function searchLinkedInJobs(page, keyword, location, maxResults = 2
     await page.goto(searchUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
     await page.waitForTimeout(3000);
 
+    // Close any modal overlays (sign-in prompts, etc.)
+    try {
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(500);
+    } catch (e) {
+      // No modal
+    }
+
+    // Try to close sign-in modal
+    try {
+      const closeBtn = await page.$('button[aria-label="Dismiss"], .modal__dismiss, button.modal__dismiss, [data-test-modal-close-btn]');
+      if (closeBtn) {
+        await closeBtn.click();
+        await page.waitForTimeout(500);
+      }
+    } catch (e) {
+      // No modal
+    }
+
     // Wait for job cards to load
-    await page.waitForSelector(".job-card-container, .jobs-search-results__list-item, .base-card", { timeout: 15000 }).catch(() => {});
+    await page.waitForSelector(".job-card-container, .jobs-search-results__list-item, .base-card, [data-job-id]", { timeout: 15000 }).catch(() => {});
 
     // Scroll to load more jobs
     for (let i = 0; i < 3; i++) {
@@ -28,18 +47,24 @@ export async function searchLinkedInJobs(page, keyword, location, maxResults = 2
       await page.waitForTimeout(1000);
     }
 
-    // Extract job cards
-    const jobCards = await page.$$(".job-card-container, .jobs-search-results__list-item, .base-card, [data-job-id]");
+    // Close any modal overlays that might be blocking
+    try {
+      const closeBtn = await page.$('button[aria-label="Dismiss"], button:has-text("Dismiss"), .modal__dismiss, button.modal__dismiss');
+      if (closeBtn) {
+        await closeBtn.click();
+        await page.waitForTimeout(500);
+      }
+    } catch (e) {
+      // No modal to close
+    }
+
+    // Extract job cards without clicking (read from the card itself)
+    const jobCards = await page.$$(".job-card-container, .jobs-search-results__list-item, .base-card, [data-job-id], .job-card-list__entity-lockup");
 
     for (let i = 0; i < Math.min(jobCards.length, maxResults); i++) {
       const card = jobCards[i];
       try {
-        // Click the job card to load details
-        await card.click();
-        await page.waitForTimeout(1500);
-
-        // Extract job details from the detail panel
-        const job = await extractJobDetails(page, keyword, location);
+        const job = await extractJobFromCard(card, keyword, location);
         if (job && job.title) {
           jobs.push(job);
         }
@@ -48,11 +73,137 @@ export async function searchLinkedInJobs(page, keyword, location, maxResults = 2
       }
     }
 
+    // If no jobs found from cards, try extracting from the page's job list
+    if (jobs.length === 0) {
+      const extractedJobs = await page.evaluate((kw, loc) => {
+        const results = [];
+        // Try multiple selectors for job cards
+        const selectors = [
+          ".job-card-container",
+          ".jobs-search-results__list-item",
+          ".base-card",
+          "[data-job-id]",
+          ".job-card-list__entity-lockup",
+        ];
+
+        for (const selector of selectors) {
+          const cards = document.querySelectorAll(selector);
+          if (cards.length > 0) {
+            cards.forEach((card) => {
+              try {
+                const titleEl = card.querySelector(".job-card-list__title, .base-search-card__title, h3, .job-card-container__link");
+                const title = titleEl?.textContent?.trim() || "";
+
+                const companyEl = card.querySelector(".job-card-container__company-name, .base-search-card__subtitle, .job-card-list__company-name");
+                const company = companyEl?.textContent?.trim() || "";
+
+                const locationEl = card.querySelector(".job-card-container__metadata-item, .job-card-list__location, .base-search-card__metadata");
+                const jobLocation = locationEl?.textContent?.trim() || loc;
+
+                const linkEl = card.querySelector("a[href*='/jobs/view/'], a.base-card__full-link");
+                const url = linkEl?.href || "";
+
+                const jobIdMatch = url.match(/\/jobs\/view\/(\d+)/);
+                const portalJobId = jobIdMatch ? jobIdMatch[1] : null;
+
+                // Check for Easy Apply badge
+                const easyApplyEl = card.querySelector(".job-card-container__apply-method, [data-easy-apply]");
+                const hasEasyApply = easyApplyEl?.textContent?.toLowerCase().includes("easy apply") || false;
+
+                if (title) {
+                  results.push({
+                    portal: "linkedin",
+                    portalJobId,
+                    url,
+                    title,
+                    company,
+                    location: jobLocation,
+                    workMode: "",
+                    employmentType: "Full-time",
+                    salary: "",
+                    experienceRequired: "",
+                    description: "",
+                    requiredSkills: [],
+                    postedDate: null,
+                    hasEasyApply,
+                    hasExternalApply: !hasEasyApply,
+                    searchQuery: kw,
+                  });
+                }
+              } catch (e) {
+                // Skip
+              }
+            });
+            break; // Found cards with this selector, stop trying others
+          }
+        }
+        return results;
+      }, keyword, location);
+
+      jobs.push(...extractedJobs);
+    }
+
     console.log(`[LinkedIn] Found ${jobs.length} jobs for "${keyword}" in "${location}"`);
     return jobs;
   } catch (err) {
     console.error(`[LinkedIn] Search failed:`, err.message);
     return jobs;
+  }
+}
+
+/**
+ * Extract job details from a LinkedIn job card element
+ */
+async function extractJobFromCard(card, keyword, location) {
+  try {
+    const title = await card.$eval(
+      ".job-card-list__title, .base-search-card__title, h3, .job-card-container__link, a.job-card-list__title",
+      (el) => el?.textContent?.trim() || ""
+    ).catch(() => "");
+
+    const company = await card.$eval(
+      ".job-card-container__company-name, .base-search-card__subtitle, .job-card-list__company-name, .job-card-container__primary-description",
+      (el) => el?.textContent?.trim() || ""
+    ).catch(() => "");
+
+    const jobLocation = await card.$eval(
+      ".job-card-container__metadata-item, .job-card-list__location, .base-search-card__metadata, .job-card-container__metadata-wrapper",
+      (el) => el?.textContent?.trim() || ""
+    ).catch(() => location);
+
+    const linkEl = await card.$('a[href*="/jobs/view/"], a.base-card__full-link');
+    const url = linkEl ? await linkEl.getAttribute("href") : "";
+    const fullUrl = url ? (url.startsWith("http") ? url : `https://www.linkedin.com${url}`) : "";
+
+    const jobIdMatch = fullUrl.match(/\/jobs\/view\/(\d+)/);
+    const portalJobId = jobIdMatch ? jobIdMatch[1] : null;
+
+    // Check for Easy Apply
+    const cardText = await card.textContent();
+    const hasEasyApply = cardText?.toLowerCase().includes("easy apply") || false;
+
+    if (!title) return null;
+
+    return {
+      portal: "linkedin",
+      portalJobId,
+      url: fullUrl,
+      title,
+      company,
+      location: jobLocation,
+      workMode: "",
+      employmentType: "Full-time",
+      salary: "",
+      experienceRequired: "",
+      description: "",
+      requiredSkills: [],
+      postedDate: null,
+      hasEasyApply,
+      hasExternalApply: !hasEasyApply,
+      searchQuery: keyword,
+    };
+  } catch (err) {
+    return null;
   }
 }
 
