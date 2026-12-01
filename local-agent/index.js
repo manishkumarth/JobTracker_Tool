@@ -33,6 +33,8 @@ const CONFIG = {
   heartbeatInterval: Number(process.env.HEARTBEAT_INTERVAL) || 30000,
   commandTimeout: Number(process.env.COMMAND_TIMEOUT) || 120000,
   controlPort: Number(process.env.CONTROL_PORT) || 3456,
+  chromeDebugPort: Number(process.env.CHROME_DEBUG_PORT) || 9222,
+  useExistingChrome: process.env.USE_EXISTING_CHROME !== "false", // default true
 };
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -66,7 +68,36 @@ function log(level, message, meta = {}) {
 // Browser management
 // ──────────────────────────────────────────────────────────────────────────────
 async function launchBrowser() {
-  log("info", "Launching browser with dedicated profile");
+  // Try to connect to an existing Chrome instance first
+  if (CONFIG.useExistingChrome) {
+    try {
+      log("info", `Attempting to connect to existing Chrome on port ${CONFIG.chromeDebugPort}...`);
+      const cdpUrl = `http://127.0.0.1:${CONFIG.chromeDebugPort}`;
+      browser = await chromium.connectOverCDP(cdpUrl);
+      const contexts = browser.contexts();
+      if (contexts.length > 0) {
+        context = contexts[0];
+      } else {
+        context = await browser.newContext();
+      }
+      const pages = context.pages();
+      page = pages.length > 0 ? pages[0] : await context.newPage();
+
+      // Add anti-detection
+      await page.addInitScript(() => {
+        Object.defineProperty(navigator, "webdriver", { get: () => undefined });
+        window.chrome = { runtime: {} };
+      });
+
+      log("info", "Connected to existing Chrome browser");
+      return true;
+    } catch (err) {
+      log("info", "No existing Chrome found on debug port, launching new browser...");
+    }
+  }
+
+  // Launch new browser with dedicated profile
+  log("info", "Launching new browser with dedicated profile");
 
   // Ensure profile directory exists
   if (!fs.existsSync(CONFIG.browserProfilePath)) {
@@ -83,6 +114,7 @@ async function launchBrowser() {
         "--no-first-run",
         "--no-default-browser-check",
         "--start-maximized",
+        `--remote-debugging-port=${CONFIG.chromeDebugPort}`,
       ],
       viewport: null,
     });
@@ -90,6 +122,7 @@ async function launchBrowser() {
     // Get or create the first page
     const pages = browser.pages();
     page = pages.length > 0 ? pages[0] : await browser.newPage();
+    context = browser;
 
     // Add anti-detection
     await page.addInitScript(() => {
@@ -98,6 +131,7 @@ async function launchBrowser() {
     });
 
     log("info", "Browser launched successfully");
+    log("info", `Chrome remote debugging available on port ${CONFIG.chromeDebugPort}`);
     return true;
   } catch (err) {
     log("error", "Failed to launch browser", { error: err.message });
@@ -107,10 +141,29 @@ async function launchBrowser() {
 
 async function closeBrowser() {
   if (browser) {
-    await browser.close();
+    // Don't close an existing Chrome instance the user was already using
+    if (CONFIG.useExistingChrome && browser.isConnected()) {
+      try {
+        // Check if this is a CDP connection (existing browser)
+        const contexts = browser.contexts();
+        if (contexts.length > 0 && contexts[0] !== browser) {
+          // This is a connected browser, just disconnect
+          await browser.close();
+          log("info", "Disconnected from existing Chrome (browser left running)");
+        } else {
+          await browser.close();
+          log("info", "Browser closed");
+        }
+      } catch (err) {
+        log("warn", "Error closing browser", { error: err.message });
+      }
+    } else {
+      await browser.close();
+      log("info", "Browser closed");
+    }
     browser = null;
+    context = null;
     page = null;
-    log("info", "Browser closed");
   }
 }
 

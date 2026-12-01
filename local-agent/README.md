@@ -27,6 +27,41 @@ npx playwright install chromium
    JOBTRACKR_PASSWORD=your_password
    ```
 
+## Using Your Existing Chrome Browser
+
+By default, the agent connects to your **already running Chrome** browser (with your LinkedIn login session).
+This means you don't need to log in again — the agent uses your existing logged-in sessions.
+
+### How it works:
+1. **Start Chrome normally** (with your LinkedIn/Google accounts logged in)
+2. **Start the agent**: `npm start`
+3. The agent tries to connect to your existing Chrome on port 9222
+4. If Chrome isn't running with debugging, it launches a new Chrome with debugging enabled
+5. Next time, it connects to the running instance
+
+### To use existing Chrome with remote debugging:
+If you want the agent to use your already-open Chrome (with all your logins):
+
+1. Close all Chrome windows
+2. Start Chrome with remote debugging:
+   ```
+   chrome.exe --remote-debugging-port=9222
+   ```
+   Or on Windows, create a shortcut:
+   ```
+   "C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9222
+   ```
+3. Log into LinkedIn, Naukri, Indeed in that Chrome window
+4. Start the agent: `npm start`
+5. The agent connects to your existing Chrome — no new window!
+
+### Alternative: Launch new Chrome (agent manages its own browser)
+Set in `.env`:
+```
+USE_EXISTING_CHROME=false
+```
+The agent will launch its own Chrome with a dedicated profile. You'll need to log in once.
+
 ## Usage
 
 ### Start the agent
