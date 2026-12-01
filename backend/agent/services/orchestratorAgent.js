@@ -275,6 +275,9 @@ export async function runApplicationSubmission({ userId, sessionId }) {
   let submitted = 0;
   let blocked = 0;
 
+  // Find the active session to queue tasks
+  const session = await AgentSession.findById(sessionId);
+
   for (const job of jobs) {
     // Check daily limit
     const todayStart = new Date();
@@ -289,52 +292,33 @@ export async function runApplicationSubmission({ userId, sessionId }) {
       break;
     }
 
-    // Create application in main system
+    // Queue an "apply" task for the local agent instead of creating Application directly
     try {
-      let company = await Company.findOne({ name: job.company, owner: userId });
-      if (!company) {
-        company = await Company.create({ owner: userId, name: job.company });
+      if (session) {
+        await AgentSession.findByIdAndUpdate(sessionId, {
+          $push: {
+            pendingTasks: {
+              type: "apply",
+              portal: job.portal,
+              url: job.url,
+              jobId: job._id,
+              createdAt: new Date(),
+            },
+          },
+        });
       }
 
-      const application = await Application.create({
-        owner: userId,
-        company: company._id,
-        companyName: job.company,
-        jobTitle: job.title,
-        jobDescription: job.description,
-        jobUrl: job.url,
-        jobSource: job.portal.charAt(0).toUpperCase() + job.portal.slice(1),
-        location: job.location,
-        workMode: job.workMode,
-        employmentType: job.employmentType,
-        salary: job.salary,
-        experienceRequired: job.experienceRequired,
-        requiredSkills: job.requiredSkills,
-        hrName: job.hrName,
-        hrEmail: job.hrEmail,
-        hrPhone: job.hrPhone,
-        status: "APPLIED",
-        resumeUsed: job.selectedResumeId ? (profile.resumes.find((r) => String(r._id) === String(job.selectedResumeId))?.originalName || "") : "",
-        jobMatchScore: job.matchScore,
-        jobMatchDetails: job.matchDetails,
-        activity: [
-          { type: "agent_application", message: `Applied via AI Agent from ${job.portal}`, meta: { agentJobId: job._id }, at: new Date() },
-        ],
+      // Update job status to IN_PROGRESS
+      await AgentJob.findByIdAndUpdate(job._id, {
+        $set: { status: "IN_PROGRESS" },
       });
 
-      job.applicationId = application._id;
-      job.status = "SUBMITTED";
-      job.appliedAt = new Date();
-      job.submissionConfirmation = `Application created: ${application._id}`;
-      await job.save();
-
-      await AgentSession.findByIdAndUpdate(sessionId, { $inc: { "stats.applicationsSubmitted": 1 } });
       submitted += 1;
     } catch (err) {
-      console.error("Application creation failed:", err.message);
-      job.status = "FAILED";
-      job.errorMessage = err.message;
-      await job.save();
+      console.error("Failed to queue apply task:", err.message);
+      await AgentJob.findByIdAndUpdate(job._id, {
+        $set: { status: "FAILED", errorMessage: err.message },
+      });
       blocked += 1;
     }
   }

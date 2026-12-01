@@ -162,7 +162,56 @@ router.post("/session/report-application-result", async (req, res) => {
     job.status = status;
     if (confirmation) job.submissionConfirmation = confirmation;
     if (error) job.errorMessage = error;
-    if (status === "SUBMITTED") job.appliedAt = new Date();
+    if (status === "SUBMITTED") {
+      job.appliedAt = new Date();
+
+      // Create Application record in main system
+      try {
+        const Company = (await import("../../models/Company.js")).default;
+        const Application = (await import("../../models/Application.js")).default;
+        const CandidateProfile = (await import("../../models/CandidateProfile.js")).default;
+
+        let company = await Company.findOne({ name: job.company, owner: req.userId });
+        if (!company) {
+          company = await Company.create({ owner: req.userId, name: job.company });
+        }
+
+        const profile = await CandidateProfile.findOne({ owner: req.userId });
+        const resumeName = job.selectedResumeId && profile?.resumes
+          ? (profile.resumes.find((r) => String(r._id) === String(job.selectedResumeId))?.originalName || "")
+          : "";
+
+        const application = await Application.create({
+          owner: req.userId,
+          company: company._id,
+          companyName: job.company,
+          jobTitle: job.title,
+          jobDescription: job.description,
+          jobUrl: job.url,
+          jobSource: job.portal.charAt(0).toUpperCase() + job.portal.slice(1),
+          location: job.location,
+          workMode: job.workMode,
+          employmentType: job.employmentType,
+          salary: job.salary,
+          experienceRequired: job.experienceRequired,
+          requiredSkills: job.requiredSkills,
+          hrName: job.hrName,
+          hrEmail: job.hrEmail,
+          hrPhone: job.hrPhone,
+          status: "APPLIED",
+          resumeUsed: resumeName,
+          jobMatchScore: job.matchScore,
+          jobMatchDetails: job.matchDetails,
+          activity: [
+            { type: "agent_application", message: `Applied via AI Agent Easy Apply from ${job.portal}`, meta: { agentJobId: job._id }, at: new Date() },
+          ],
+        });
+
+        job.applicationId = application._id;
+      } catch (err) {
+        console.error("Failed to create Application record:", err.message);
+      }
+    }
     await job.save();
 
     res.json({ success: true });

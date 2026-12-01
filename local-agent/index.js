@@ -202,7 +202,80 @@ async function executePendingTasks(tasks) {
       }
     } else if (task.type === "apply") {
       log("info", `Executing apply task for job ${task.jobId}`);
-      // Application execution will be implemented here
+      try {
+        // Get job details from backend
+        const jobResponse = await axios.get(
+          `${CONFIG.backendUrl}/api/agent/jobs/${task.jobId}`,
+          { headers: { Authorization: `Bearer ${authToken}` } }
+        );
+        const job = jobResponse.data;
+
+        // Get candidate profile
+        const profileResponse = await axios.get(
+          `${CONFIG.backendUrl}/api/profile`,
+          { headers: { Authorization: `Bearer ${authToken}` } }
+        );
+        const profile = profileResponse.data;
+
+        // Get resume path if selected
+        let resumePath = null;
+        if (job.selectedResumeId && profile.resumes) {
+          const resume = profile.resumes.find((r) => String(r._id) === String(job.selectedResumeId));
+          if (resume) {
+            // Download resume to temp file
+            const fs = await import("fs");
+            const path = await import("path");
+            const os = await import("os");
+            const tempDir = os.tmpdir();
+            const resumeFileName = resume.originalName || "resume.pdf";
+            resumePath = path.join(tempDir, resumeFileName);
+            
+            // Download from Cloudinary if URL available
+            if (resume.cloudinaryUrl) {
+              const response = await axios.get(resume.cloudinaryUrl, { responseType: "arraybuffer" });
+              fs.writeFileSync(resumePath, Buffer.from(response.data));
+              log("info", `Downloaded resume to ${resumePath}`);
+            }
+          }
+        }
+
+        // Apply using Easy Apply
+        const { applyLinkedInEasyApply } = await import("./linkedinAutomation.js");
+        const result = await applyLinkedInEasyApply(page, job, profile, resumePath);
+
+        // Report result to backend
+        await axios.post(
+          `${CONFIG.backendUrl}/api/agent/session/report-application-result`,
+          {
+            jobId: task.jobId,
+            status: result.success ? "SUBMITTED" : "FAILED",
+            confirmation: result.success ? "Applied via Easy Apply" : null,
+            error: result.error,
+          },
+          { headers: { Authorization: `Bearer ${authToken}` } }
+        );
+
+        log("info", `Application ${result.success ? "submitted" : "failed"} for ${job.title}`);
+        if (result.steps.length > 0) {
+          log("info", `Steps: ${result.steps.join(" → ")}`);
+        }
+      } catch (err) {
+        log("error", `Failed to apply: ${err.message}`);
+        // Report failure
+        try {
+          await axios.post(
+            `${CONFIG.backendUrl}/api/agent/session/report-application-result`,
+            {
+              jobId: task.jobId,
+              status: "FAILED",
+              error: err.message,
+            },
+            { headers: { Authorization: `Bearer ${authToken}` } }
+          );
+        } catch (e) {
+          // Ignore
+        }
+      }
     } else if (task.type === "check-capabilities") {
       log("info", `Checking capabilities for job ${task.jobId}`);
       // Capability checking will be implemented here
