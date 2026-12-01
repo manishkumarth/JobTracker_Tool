@@ -90,9 +90,18 @@ async function launchBrowser() {
       });
 
       log("info", "Connected to existing Chrome browser");
+      log("info", "Using your existing Chrome with all your logins (LinkedIn, Google, etc.)");
       return true;
     } catch (err) {
-      log("info", "No existing Chrome found on debug port, launching new browser...");
+      log("warn", "Could not connect to existing Chrome on debug port.");
+      log("warn", "Your Chrome is probably running WITHOUT --remote-debugging-port=9222");
+      log("info", "To use your existing Chrome with all logins, follow these steps:");
+      log("info", "  1. Close ALL Chrome windows");
+      log("info", "  2. Open Command Prompt and run:");
+      log("info", `     "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" --remote-debugging-port=${CONFIG.chromeDebugPort}`);
+      log("info", "  3. Log into LinkedIn, Naukri, Indeed in that Chrome window");
+      log("info", "  4. Run 'npm start' again");
+      log("info", "Launching a new Chrome with dedicated profile instead...");
     }
   }
 

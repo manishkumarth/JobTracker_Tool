@@ -42,18 +42,29 @@ This means you don't need to log in again — the agent uses your existing logge
 ### To use existing Chrome with remote debugging:
 If you want the agent to use your already-open Chrome (with all your logins):
 
-1. Close all Chrome windows
-2. Start Chrome with remote debugging:
-   ```
-   chrome.exe --remote-debugging-port=9222
-   ```
-   Or on Windows, create a shortcut:
+1. **Close ALL Chrome windows** (important!)
+2. **Start Chrome with remote debugging** — open Command Prompt and run:
    ```
    "C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9222
    ```
-3. Log into LinkedIn, Naukri, Indeed in that Chrome window
-4. Start the agent: `npm start`
-5. The agent connects to your existing Chrome — no new window!
+   Or create a desktop shortcut:
+   - Right-click desktop → New → Shortcut
+   - Target: `"C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9222`
+   - Name: "Chrome (JobTrackr)"
+3. **Log into LinkedIn, Naukri, Indeed** in that Chrome window
+4. **Start the agent**: `npm start`
+5. You should see: "Connected to existing Chrome browser"
+6. The agent uses your existing Chrome — no new window!
+
+### Quick test: Is Chrome running with debugging?
+Open this URL in your browser: http://127.0.0.1:9222
+- If you see a JSON page with Chrome info → debugging is ON ✅
+- If you see "This site can't be reached" → debugging is OFF ❌
+
+### Troubleshooting: Agent opens new Chrome instead of using existing
+- Your Chrome is running WITHOUT `--remote-debugging-port=9222`
+- Close ALL Chrome windows, then start Chrome with the command above
+- Check: http://127.0.0.1:9222 should show Chrome info
 
 ### Alternative: Launch new Chrome (agent manages its own browser)
 Set in `.env`:
