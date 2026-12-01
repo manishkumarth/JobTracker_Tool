@@ -638,7 +638,16 @@ export default function AIAgent() {
               </div>
 
               <div className="card rounded-xl p-4">
-                <h3 className="font-semibold text-primary mb-3">Search Keywords</h3>
+                <div className="flex items-center justify-between mb-3">
+                  <h3 className="font-semibold text-primary">Search Keywords</h3>
+                  <button
+                    onClick={handleSaveSettings}
+                    disabled={settingsLoading}
+                    className="btn btn-primary btn-sm"
+                  >
+                    {settingsLoading ? "Saving..." : "Save All Settings"}
+                  </button>
+                </div>
                 <div className="flex flex-wrap gap-2">
                   {settings?.discovery?.keywords?.map((k, i) => (
                     <span key={i} className="badge badge-info text-xs px-2 py-1 flex items-center gap-1">
@@ -651,12 +660,13 @@ export default function AIAgent() {
                   ))}
                   <input
                     type="text"
-                    placeholder="Add keyword..."
+                    placeholder="Add keyword and press Enter..."
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && e.target.value.trim()) {
+                        const newKeyword = e.target.value.trim();
                         setSettings((s) => ({
                           ...s,
-                          discovery: { ...s.discovery, keywords: [...(s.discovery?.keywords || []), e.target.value.trim()] }
+                          discovery: { ...s.discovery, keywords: [...(s.discovery?.keywords || []), newKeyword] }
                         }));
                         e.target.value = "";
                       }
@@ -664,6 +674,9 @@ export default function AIAgent() {
                     className="input text-sm flex-1 min-w-[150px]"
                   />
                 </div>
+                <p className="text-[11px] text-muted mt-2">
+                  Press Enter to add each keyword. Click <strong>Save Settings</strong> in the Settings tab to persist.
+                </p>
               </div>
             </div>
           )}
