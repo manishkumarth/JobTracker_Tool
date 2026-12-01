@@ -18,6 +18,7 @@ import fs from "fs";
 import path from "path";
 import os from "os";
 import { fileURLToPath } from "url";
+import { searchLinkedInJobs } from "./linkedinAutomation.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -113,6 +114,40 @@ async function closeBrowser() {
   }
 }
 
+/**
+ * Execute pending tasks from the backend
+ */
+async function executePendingTasks(tasks) {
+  for (const task of tasks) {
+    if (task.type === "discover") {
+      log("info", `Executing discovery task: ${task.portal} - ${task.keyword} in ${task.location}`);
+      try {
+        const jobs = await discoverJobsFromPortal(task.portal, task.keyword, task.location, task.maxResults || 20);
+
+        if (jobs.length > 0) {
+          // Report discovered jobs to backend
+          await axios.post(
+            `${CONFIG.backendUrl}/api/agent/session/report-jobs`,
+            { sessionId, jobs },
+            { headers: { Authorization: `Bearer ${authToken}` } }
+          );
+          log("info", `Reported ${jobs.length} jobs from ${task.portal}`);
+        } else {
+          log("info", `No jobs found for ${task.keyword} on ${task.portal}`);
+        }
+      } catch (err) {
+        log("error", `Failed to execute discovery task: ${err.message}`);
+      }
+    } else if (task.type === "apply") {
+      log("info", `Executing apply task for job ${task.jobId}`);
+      // Application execution will be implemented here
+    } else if (task.type === "check-capabilities") {
+      log("info", `Checking capabilities for job ${task.jobId}`);
+      // Capability checking will be implemented here
+    }
+  }
+}
+
 // ──────────────────────────────────────────────────────────────────────────────
 // Backend communication
 // ──────────────────────────────────────────────────────────────────────────────
@@ -173,6 +208,13 @@ async function sendHeartbeat() {
     } else if (status === "paused" && !response.data.shouldPause) {
       status = "running";
       log("info", "Agent resumed");
+    }
+
+    // Execute pending tasks from the backend
+    const pendingTasks = response.data.pendingTasks || [];
+    if (pendingTasks.length > 0 && status === "running") {
+      log("info", `Received ${pendingTasks.length} pending tasks`);
+      await executePendingTasks(pendingTasks);
     }
   } catch (err) {
     log("error", "Heartbeat failed", { error: err.message });
@@ -251,33 +293,26 @@ async function discoverJobsFromPortal(portal, keyword, location, maxResults) {
   if (!page) return [];
 
   log("info", `Discovering jobs on ${portal}`, { keyword, location });
-  const jobs = [];
 
   try {
-    let url;
     switch (portal) {
-      case "naukri":
-        url = `https://www.naukri.com/${encodeURIComponent(keyword)}-jobs-in-${encodeURIComponent(location)}`;
-        break;
       case "linkedin":
-        url = `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(keyword)}&location=${encodeURIComponent(location)}`;
-        break;
+        return await searchLinkedInJobs(page, keyword, location, maxResults);
+
+      case "naukri":
+        // Naukri scraping (to be implemented)
+        log("info", "Naukri discovery not yet implemented");
+        return [];
+
       case "indeed":
-        url = `https://www.indeed.co.in/jobs?q=${encodeURIComponent(keyword)}&l=${encodeURIComponent(location)}`;
-        break;
+        // Indeed scraping (to be implemented)
+        log("info", "Indeed discovery not yet implemented");
+        return [];
+
       default:
-        return jobs;
+        log("warn", `Unknown portal: ${portal}`);
+        return [];
     }
-
-    await page.goto(url, { waitUntil: "networkidle", timeout: 30000 });
-    await page.waitForTimeout(2000); // Wait for dynamic content
-
-    // Portal-specific scraping would go here
-    // For now, return empty array - the actual scraping logic
-    // should be implemented based on each portal's DOM structure
-
-    log("info", `Found ${jobs.length} jobs on ${portal}`);
-    return jobs;
   } catch (err) {
     log("error", `Failed to discover jobs on ${portal}`, { error: err.message });
     return [];

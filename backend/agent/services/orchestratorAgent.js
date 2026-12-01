@@ -105,14 +105,29 @@ export async function runJobDiscovery({ userId, sessionId, settings, profile, us
   // Get discovery tasks
   const { tasks } = await jobDiscoveryAgent.discoverJobs({ userId, session, settings, profile, userProviders });
 
-  // Send tasks to local agent via WebSocket (handled by WebSocket handler)
-  // For now, return tasks that need to be executed
+  // Store tasks in session's pendingTasks for the local agent to pick up
+  if (tasks.length > 0) {
+    await AgentSession.findByIdAndUpdate(sessionId, {
+      $push: { pendingTasks: { $each: tasks } },
+      $set: {
+        currentJob: {
+          type: "discovery",
+          portal: "multiple",
+          url: "multiple",
+          progress: 0,
+          step: `Queued ${tasks.length} discovery tasks`,
+          startedAt: new Date(),
+        },
+      },
+    });
+  }
+
   await updateSessionHeartbeat(sessionId, {
     type: "discovery",
     portal: "multiple",
     url: "multiple",
     progress: 0,
-    step: "Sending discovery tasks to local agent",
+    step: `Queued ${tasks.length} discovery tasks for local agent`,
     startedAt: new Date(),
   });
 

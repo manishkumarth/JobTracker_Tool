@@ -53,6 +53,14 @@ router.post("/session/heartbeat", async (req, res) => {
     const session = await orchestrator.updateSessionHeartbeat(sessionId, currentJob);
     if (!session) return res.status(404).json({ message: "Session not found" });
 
+    // Return pending tasks for the local agent to execute
+    const pendingTasks = session.pendingTasks || [];
+
+    // Clear pending tasks after returning them
+    if (pendingTasks.length > 0) {
+      await AgentSession.findByIdAndUpdate(sessionId, { $set: { pendingTasks: [] } });
+    }
+
     // Check if session should be stopped/paused
     const settings = await AgentSettings.findOne({ owner: req.userId });
     const shouldStop = session.status === "stopped" || (settings?.localAgent?.enabled === false);
@@ -62,6 +70,7 @@ router.post("/session/heartbeat", async (req, res) => {
       status: session.status,
       shouldStop,
       shouldPause: session.status === "paused",
+      pendingTasks,
     });
   } catch (err) {
     res.status(500).json({ message: err.message });

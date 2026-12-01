@@ -35,6 +35,20 @@ const agentSessionSchema = new mongoose.Schema(
       step: { type: String },
       startedAt: { type: Date },
     },
+
+    // Pending tasks for the local agent to execute
+    pendingTasks: [
+      {
+        type: { type: String }, // "discover", "apply", "check-capabilities"
+        portal: { type: String },
+        url: { type: String },
+        keyword: { type: String },
+        location: { type: String },
+        maxResults: { type: Number, default: 20 },
+        jobId: { type: mongoose.Schema.Types.ObjectId, ref: "AgentJob" },
+        createdAt: { type: Date, default: Date.now },
+      },
+    ],
     // Session stats
     stats: {
       jobsDiscovered: { type: Number, default: 0 },
