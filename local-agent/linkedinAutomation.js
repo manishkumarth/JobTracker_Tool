@@ -75,7 +75,7 @@ export async function searchLinkedInJobs(page, keyword, location, maxResults = 2
 
     // If no jobs found from cards, try extracting from the page's job list
     if (jobs.length === 0) {
-      const extractedJobs = await page.evaluate((kw, loc) => {
+      const extractedJobs = await page.evaluate(({ kw, loc }) => {
         const results = [];
         // Try multiple selectors for job cards
         const selectors = [
@@ -138,7 +138,7 @@ export async function searchLinkedInJobs(page, keyword, location, maxResults = 2
           }
         }
         return results;
-      }, keyword, location);
+      }, { kw: keyword, loc: location });
 
       jobs.push(...extractedJobs);
     }
