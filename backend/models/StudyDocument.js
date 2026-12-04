@@ -1,0 +1,17 @@
+import mongoose from "mongoose";
+
+const studyDocumentSchema = new mongoose.Schema(
+  {
+    owner: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    tab: { type: mongoose.Schema.Types.ObjectId, ref: "StudyTab", required: true, index: true },
+    title: { type: String, required: true, trim: true },
+    originalName: { type: String, default: "" },
+    cloudinaryPublicId: { type: String, required: true },
+    cloudinaryUrl: { type: String, required: true },
+    size: { type: Number },
+    uploadedAt: { type: Date, default: Date.now },
+  },
+  { timestamps: true }
+);
+
+export default mongoose.model("StudyDocument", studyDocumentSchema);

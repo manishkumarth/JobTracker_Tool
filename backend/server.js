@@ -25,6 +25,7 @@ import cronRoutes from "./routes/cronRoutes.js";
 import extensionRoutes from "./routes/extensionRoutes.js";
 import emailAccountRoutes from "./routes/emailAccountRoutes.js";
 import scheduledEmailRoutes from "./routes/scheduledEmailRoutes.js";
+import studyRoutes from "./routes/studyRoutes.js";
 import agentRoutes from "./agent/routes.js";
 import { startScheduler, opportunisticSchedulerTick } from "./services/scheduler.js";
 
@@ -75,6 +76,7 @@ app.use("/api/cron", cronRoutes);
 app.use("/api/ext", extensionRoutes);
 app.use("/api/email-accounts", emailAccountRoutes);
 app.use("/api/scheduled-emails", scheduledEmailRoutes);
+app.use("/api/study", studyRoutes);
 app.use("/api/agent", agentRoutes);
 
 app.get("/", (req, res) => res.send("Job Application CRM API running"));
