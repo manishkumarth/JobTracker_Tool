@@ -5,8 +5,6 @@ import { getDashboardStats } from "../api/dashboard.js";
 import { dashboardChat } from "../api/ai.js";
 import StatusBadge from "../components/StatusBadge.jsx";
 import GmailConnect from "../components/GmailConnect.jsx";
-import StudyMode from "../components/StudyMode.jsx";
-import DashboardModeSwitch from "../components/DashboardModeSwitch.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 
 export default function Dashboard() {
@@ -17,11 +15,6 @@ export default function Dashboard() {
   const [chatQuestion, setChatQuestion] = useState("");
   const [chatAnswer, setChatAnswer] = useState(null);
   const [chatLoading, setChatLoading] = useState(false);
-  const [mode, setMode] = useState(() => localStorage.getItem("dashboardMode") || "default");
-
-  useEffect(() => {
-    localStorage.setItem("dashboardMode", mode);
-  }, [mode]);
 
   useEffect(() => {
     getDashboardStats()
@@ -40,10 +33,6 @@ export default function Dashboard() {
       .catch(() => toast.error("Failed to load dashboard"))
       .finally(() => setLoading(false));
   }, []);
-
-  if (mode === "study") {
-    return <StudyMode onSwitchMode={() => setMode("default")} />;
-  }
 
   if (loading) {
     return (
@@ -145,18 +134,15 @@ export default function Dashboard() {
           <h1 className="page-title">Welcome back, {displayName}</h1>
           <p className="page-subtitle">{today}</p>
         </div>
-        <div className="flex items-center gap-2 flex-wrap justify-end">
-          <DashboardModeSwitch mode={mode} onChange={setMode} />
-          <button
-            onClick={() => setChatOpen(true)}
-            className="btn btn-primary btn-sm flex items-center gap-1.5"
-          >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z" />
-            </svg>
-            Ask AI
-          </button>
-        </div>
+        <button
+          onClick={() => setChatOpen(true)}
+          className="btn btn-primary btn-sm flex items-center gap-1.5"
+        >
+          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z" />
+          </svg>
+          Ask AI
+        </button>
       </div>
 
       {/* Stats Grid */}

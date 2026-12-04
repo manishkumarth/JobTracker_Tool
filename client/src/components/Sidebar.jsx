@@ -2,6 +2,8 @@ import { NavLink, useNavigate } from "react-router-dom";
 import { useState } from "react";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useTheme } from "../context/ThemeContext.jsx";
+import { useMode } from "../context/ModeContext.jsx";
+import DashboardModeSwitch from "./DashboardModeSwitch.jsx";
 import { isAdminUser } from "../constants.js";
 
 const links = [
@@ -154,6 +156,7 @@ const linkClass = ({ isActive }) =>
 export default function Sidebar() {
   const { user, logout } = useAuth();
   const { isDark, toggleTheme } = useTheme();
+  const { mode, setMode } = useMode();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
 
@@ -298,14 +301,23 @@ export default function Sidebar() {
           <h1 className="text-lg font-bold bg-gradient-to-r from-brand-400 to-brand-600 bg-clip-text text-transparent">
             eTrackr
           </h1>
-          <button
-            onClick={() => setOpen(true)}
-            className="w-9 h-9 flex items-center justify-center rounded-xl text-secondary hover:text-primary hover:bg-tertiary transition-all duration-200"
-          >
-            <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-              <path d="M3 5h14M3 10h14M3 15h14" />
-            </svg>
-          </button>
+          <div className="flex items-center gap-2">
+            <DashboardModeSwitch
+              mode={mode}
+              onChange={(next) => {
+                setMode(next);
+                if (next === "study") navigate("/dashboard");
+              }}
+            />
+            <button
+              onClick={() => setOpen(true)}
+              className="w-9 h-9 flex items-center justify-center rounded-xl text-secondary hover:text-primary hover:bg-tertiary transition-all duration-200"
+            >
+              <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+                <path d="M3 5h14M3 10h14M3 15h14" />
+              </svg>
+            </button>
+          </div>
         </div>
       </div>
 

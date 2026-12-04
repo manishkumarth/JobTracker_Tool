@@ -6,7 +6,10 @@ import FeatureDisabledPopup from "../components/FeatureDisabledPopup.jsx";
 import GmailSetupPopup from "../components/GmailSetupPopup.jsx";
 import ExtensionInstallPopup from "../components/ExtensionInstallPopup.jsx";
 import HowItWorks from "../components/HowItWorks.jsx";
+import StudyMode from "../components/StudyMode.jsx";
+import DashboardModeSwitch from "../components/DashboardModeSwitch.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
+import { useMode } from "../context/ModeContext.jsx";
 import { isAdminUser } from "../constants.js";
 
 const pageNames = {
@@ -28,10 +31,27 @@ export default function DashboardLayout() {
   const location = useLocation();
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { mode, setMode } = useMode();
   const [showGmailHelp, setShowGmailHelp] = useState(false);
   const [showExtHelp, setShowExtHelp] = useState(false);
   const basePath = "/" + location.pathname.split("/")[1];
   const pageName = pageNames[basePath] || "Dashboard";
+
+  // Study Mode is a full-page experience: no app sidebar, no menus.
+  if (mode === "study") {
+    return (
+      <div className="min-h-screen bg-primary">
+        <div className="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-8">
+          <StudyMode
+            onSwitchMode={() => {
+              setMode("default");
+              navigate("/dashboard", { replace: true });
+            }}
+          />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen lg:flex bg-primary">
@@ -92,6 +112,7 @@ export default function DashboardLayout() {
               </svg>
               <span className="hidden sm:inline">Chrome Extension</span>
             </button>
+            <DashboardModeSwitch mode={mode} onChange={setMode} />
           </div>
         </div>
 

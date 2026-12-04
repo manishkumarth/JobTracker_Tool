@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import toast from "react-hot-toast";
+import { useTheme } from "../context/ThemeContext.jsx";
 import {
   listStudyTabs,
   createStudyTab,
@@ -445,6 +446,12 @@ function formatSize(bytes) {
 }
 
 function StudyLibrary() {
+  const { isDark } = useTheme();
+  const [pdfDark, setPdfDark] = useState(() => {
+    const saved = localStorage.getItem("studyPdfDark");
+    if (saved !== null) return saved === "true";
+    return isDark;
+  });
   const [tabs, setTabs] = useState([]);
   const [activeTabId, setActiveTabId] = useState(null);
   const [documents, setDocuments] = useState([]);
@@ -462,6 +469,10 @@ function StudyLibrary() {
   const fileInputRef = useRef(null);
 
   const activeTab = tabs.find((t) => String(t._id) === String(activeTabId)) || null;
+
+  useEffect(() => {
+    localStorage.setItem("studyPdfDark", String(pdfDark));
+  }, [pdfDark]);
 
   const loadTabs = async (preferredId) => {
     setLoadingTabs(true);
@@ -705,6 +716,23 @@ function StudyLibrary() {
                 </p>
               </div>
               <div className="flex items-center gap-2 shrink-0">
+                <button
+                  onClick={() => setPdfDark((v) => !v)}
+                  className="btn btn-secondary btn-sm text-xs flex items-center gap-1"
+                  title="Invert PDF colors — useful for white PDFs on a dark screen"
+                >
+                  {pdfDark ? (
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <circle cx="12" cy="12" r="4" />
+                      <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+                    </svg>
+                  ) : (
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+                    </svg>
+                  )}
+                  {pdfDark ? "Light PDF" : "Dark PDF"}
+                </button>
                 {blobUrl && (
                   <a
                     href={blobUrl}
@@ -721,7 +749,10 @@ function StudyLibrary() {
               </div>
             </div>
 
-            <div className="rounded-xl border border-color overflow-hidden bg-tertiary" style={{ height: "68vh" }}>
+            <div
+              className="rounded-xl border border-color overflow-hidden"
+              style={{ height: "68vh", backgroundColor: pdfDark ? "#0b0f19" : "#ffffff" }}
+            >
               {loadingFile || !blobUrl ? (
                 <div className="h-full flex flex-col items-center justify-center gap-3 text-muted">
                   <div className="w-8 h-8 rounded-full border-2 border-brand-500 border-t-transparent animate-spin" />
@@ -732,7 +763,11 @@ function StudyLibrary() {
                   src={blobUrl}
                   title={selectedDoc.title}
                   className="w-full h-full"
-                  style={{ border: "none" }}
+                  style={{
+                    border: "none",
+                    filter: pdfDark ? "invert(1) hue-rotate(180deg)" : "none",
+                    backgroundColor: pdfDark ? "#0b0f19" : "#ffffff",
+                  }}
                 />
               )}
             </div>
