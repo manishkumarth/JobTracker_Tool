@@ -162,7 +162,7 @@ function AnalogClock({ now, theme }) {
   );
 }
 
-function ClockPanel() {
+function ClockPanel({ onSwitchMode }) {
   const [now, setNow] = useState(new Date());
   const [themeKey, setThemeKey] = useState(() => localStorage.getItem("studyClockTheme") || "indigo");
   const [display, setDisplay] = useState(() => localStorage.getItem("studyClockDisplay") || "both");
@@ -301,6 +301,14 @@ function ClockPanel() {
 
   return (
     <div className="space-y-4">
+      {/* Mode switch — lives with the clock */}
+      <div className="flex justify-center">
+        <DashboardModeSwitch
+          mode="study"
+          onChange={(m) => m === "default" && onSwitchMode?.()}
+        />
+      </div>
+
       {/* Clock card */}
       <div className={`rounded-2xl bg-gradient-to-br ${theme.grad} p-5 text-white shadow-lg`}>
         <div className="flex items-center justify-between mb-3">
@@ -704,9 +712,17 @@ function StudyLibrary() {
       </div>
 
       {/* Body */}
-      <div className="flex-1 min-h-0 p-4 overflow-y-auto">
+      <div
+        className={`flex-1 min-h-0 p-4 ${
+          selectedDoc ? "flex flex-col overflow-hidden" : "overflow-y-auto"
+        }`}
+      >
         {selectedDoc ? (
-          <div className="space-y-3">
+          <div
+            className={`flex flex-col flex-1 min-h-0 gap-3 ${
+              pdfDark ? "dark bg-primary rounded-xl p-3" : ""
+            }`}
+          >
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <h3 className="font-semibold text-primary truncate">{selectedDoc.title}</h3>
@@ -750,11 +766,14 @@ function StudyLibrary() {
             </div>
 
             <div
-              className="rounded-xl border border-color overflow-hidden"
-              style={{ height: "68vh", backgroundColor: pdfDark ? "#0b0f19" : "#ffffff" }}
+              className="flex-1 min-h-[55vh] lg:min-h-0 rounded-xl border border-color overflow-hidden"
+              style={{ backgroundColor: pdfDark ? "#0b0f19" : "#ffffff" }}
             >
               {loadingFile || !blobUrl ? (
-                <div className="h-full flex flex-col items-center justify-center gap-3 text-muted">
+                <div
+                  className="h-full min-h-[55vh] lg:min-h-0 flex flex-col items-center justify-center gap-3"
+                  style={{ color: pdfDark ? "#94a3b8" : "var(--text-muted)" }}
+                >
                   <div className="w-8 h-8 rounded-full border-2 border-brand-500 border-t-transparent animate-spin" />
                   <p className="text-sm">Loading PDF…</p>
                 </div>
@@ -762,9 +781,10 @@ function StudyLibrary() {
                 <iframe
                   src={blobUrl}
                   title={selectedDoc.title}
-                  className="w-full h-full"
+                  className="w-full h-full min-h-[55vh] lg:min-h-0"
                   style={{
                     border: "none",
+                    colorScheme: pdfDark ? "dark" : "light",
                     filter: pdfDark ? "invert(1) hue-rotate(180deg)" : "none",
                     backgroundColor: pdfDark ? "#0b0f19" : "#ffffff",
                   }}
@@ -925,27 +945,26 @@ function StudyLibrary() {
 
 export default function StudyMode({ onSwitchMode }) {
   return (
-    <div className="space-y-5 animate-fade-in">
-      {/* Header + mode switch */}
-      <div className="page-header">
-        <div>
-          <h1 className="page-title flex items-center gap-2">
-            <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-purple-600 text-white flex items-center justify-center shadow-sm">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
-                <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
-              </svg>
-            </span>
-            Study Mode
-          </h1>
-          <p className="page-subtitle">Focus with a timer, then revise from your PDF library.</p>
-        </div>
-        <DashboardModeSwitch mode="study" onChange={(m) => m === "default" && onSwitchMode?.()} />
+    <div className="flex flex-col gap-4 animate-fade-in lg:h-full">
+      {/* Header */}
+      <div className="shrink-0">
+        <h1 className="page-title flex items-center gap-2">
+          <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-purple-600 text-white flex items-center justify-center shadow-sm">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+              <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+            </svg>
+          </span>
+          Study Mode
+        </h1>
+        <p className="page-subtitle">Focus with a timer, then revise from your PDF library.</p>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-[350px_1fr] gap-5 items-start">
-        <ClockPanel />
-        <div className="min-h-[70vh]">
+      <div className="grid grid-cols-1 lg:grid-cols-[350px_1fr] gap-5 lg:flex-1 lg:min-h-0">
+        <div className="lg:min-h-0 lg:overflow-y-auto lg:pr-1">
+          <ClockPanel onSwitchMode={onSwitchMode} />
+        </div>
+        <div className="lg:min-h-0">
           <StudyLibrary />
         </div>
       </div>

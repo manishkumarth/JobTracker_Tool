@@ -40,8 +40,8 @@ export default function DashboardLayout() {
   // Study Mode is a full-page experience: no app sidebar, no menus.
   if (mode === "study") {
     return (
-      <div className="min-h-screen bg-primary">
-        <div className="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-8">
+      <div className="h-screen overflow-y-auto lg:overflow-hidden bg-primary">
+        <div className="min-h-full lg:h-full max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 py-4 lg:py-5">
           <StudyMode
             onSwitchMode={() => {
               setMode("default");
