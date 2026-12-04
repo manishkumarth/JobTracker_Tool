@@ -41,7 +41,7 @@ export default function DashboardLayout() {
   if (mode === "study") {
     return (
       <div className="h-screen overflow-y-auto lg:overflow-hidden bg-primary">
-        <div className="min-h-full lg:h-full max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 py-4 lg:py-5">
+        <div className="min-h-full lg:h-full max-w-[1600px] mx-auto px-2 sm:px-3 lg:px-4 py-0">
           <StudyMode
             onSwitchMode={() => {
               setMode("default");
