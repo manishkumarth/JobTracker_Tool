@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import toast from "react-hot-toast";
 import { useTheme } from "../context/ThemeContext.jsx";
 import {
@@ -13,8 +13,12 @@ import {
   createStudyNote,
   updateStudyNote,
   deleteStudyNote,
+  saveStudyDocumentTextEdits,
 } from "../api/study.js";
 import DashboardModeSwitch from "./DashboardModeSwitch.jsx";
+
+// Load the PDF editor (pdf.js + pdf-lib) only when the user opens it.
+const PdfTextEditor = lazy(() => import("./PdfTextEditor.jsx"));
 
 const CLOCK_THEMES = {
   indigo: {
@@ -516,6 +520,7 @@ function StudyLibrary() {
   const [loadingNotes, setLoadingNotes] = useState(false);
   const [noteForm, setNoteForm] = useState(null);
   const [savingNote, setSavingNote] = useState(false);
+  const [editingText, setEditingText] = useState(false);
   const blobRef = useRef(null);
   const fileInputRef = useRef(null);
 
@@ -581,6 +586,7 @@ function StudyLibrary() {
 
   const openDocument = async (doc) => {
     setSelectedDoc(doc);
+    setEditingText(false);
     clearBlob();
     setLoadingFile(true);
     try {
@@ -598,7 +604,18 @@ function StudyLibrary() {
 
   const closeDocument = () => {
     setSelectedDoc(null);
+    setEditingText(false);
     clearBlob();
+  };
+
+  const handleSaveTextEdits = async (textEdits) => {
+    if (!selectedDoc) return;
+    const data = await saveStudyDocumentTextEdits(selectedDoc._id, textEdits);
+    const updated = data.document;
+    setSelectedDoc(updated);
+    setDocuments((prev) =>
+      prev.map((d) => (String(d._id) === String(updated._id) ? updated : d))
+    );
   };
 
   const handleTabClick = (id) => {
@@ -832,6 +849,20 @@ function StudyLibrary() {
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <button
+                  onClick={() => setEditingText((v) => !v)}
+                  disabled={loadingFile || !blobUrl}
+                  className={`btn btn-sm text-xs flex items-center gap-1 ${
+                    editingText ? "btn-primary" : "btn-secondary"
+                  }`}
+                  title="Edit the text inside this PDF"
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 20h9" />
+                    <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z" />
+                  </svg>
+                  {editingText ? "View PDF" : "Edit text"}
+                </button>
+                <button
                   onClick={() => setPdfDark((v) => !v)}
                   className="btn btn-secondary btn-sm text-xs flex items-center gap-1"
                   title="Invert PDF colors — useful for white PDFs on a dark screen"
@@ -876,6 +907,23 @@ function StudyLibrary() {
                   <div className="w-8 h-8 rounded-full border-2 border-brand-500 border-t-transparent animate-spin" />
                   <p className="text-sm">Loading PDF…</p>
                 </div>
+              ) : editingText ? (
+                <Suspense
+                  fallback={
+                    <div className="h-full min-h-[55vh] lg:min-h-0 flex flex-col items-center justify-center gap-3 text-muted">
+                      <div className="w-8 h-8 rounded-full border-2 border-brand-500 border-t-transparent animate-spin" />
+                      <p className="text-sm">Loading PDF editor…</p>
+                    </div>
+                  }
+                >
+                  <PdfTextEditor
+                    blobUrl={blobUrl}
+                    documentTitle={selectedDoc.title}
+                    initialEdits={selectedDoc.textEdits || []}
+                    pdfDark={pdfDark}
+                    onSave={handleSaveTextEdits}
+                  />
+                </Suspense>
               ) : (
                 <iframe
                   src={blobUrl}

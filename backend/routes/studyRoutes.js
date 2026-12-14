@@ -207,6 +207,41 @@ router.patch("/documents/:id", async (req, res) => {
   }
 });
 
+// PATCH /api/study/documents/:id/text-edits — save in-place text edits
+router.patch("/documents/:id/text-edits", async (req, res) => {
+  try {
+    const edits = req.body?.textEdits;
+    if (!Array.isArray(edits)) {
+      return res.status(400).json({ message: "textEdits must be an array" });
+    }
+    if (edits.length > 5000) {
+      return res.status(400).json({ message: "Too many text edits" });
+    }
+
+    const doc = await StudyDocument.findOne({ _id: req.params.id, owner: req.userId });
+    if (!doc) return res.status(404).json({ message: "Document not found" });
+
+    doc.textEdits = edits
+      .filter((e) => e && Number.isFinite(Number(e.page)) && Number.isFinite(Number(e.itemIndex)))
+      .map((e) => ({
+        page: Number(e.page),
+        itemIndex: Number(e.itemIndex),
+        x: Number(e.x) || 0,
+        y: Number(e.y) || 0,
+        width: Number(e.width) || 0,
+        height: Number(e.height) || 0,
+        fontSize: Number(e.fontSize) || Number(e.height) || 10,
+        originalText: String(e.originalText || ""),
+        newText: String(e.newText ?? ""),
+      }));
+
+    await doc.save();
+    res.json({ document: doc });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
 // DELETE /api/study/documents/:id — delete a PDF
 router.delete("/documents/:id", async (req, res) => {
   try {
