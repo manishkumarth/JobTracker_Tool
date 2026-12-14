@@ -1,6 +1,7 @@
 import express from "express";
 import StudyTab from "../models/StudyTab.js";
 import StudyDocument from "../models/StudyDocument.js";
+import StudyNote from "../models/StudyNote.js";
 import authMiddleware from "../middleware/auth.js";
 import { upload, uploadToCloudinary, deleteFromCloudinary } from "../utils/cloudinary.js";
 
@@ -102,6 +103,7 @@ router.delete("/tabs/:id", async (req, res) => {
       )
     );
     await StudyDocument.deleteMany({ owner: req.userId, tab: tab._id });
+    await StudyNote.deleteMany({ owner: req.userId, tab: tab._id });
     await tab.deleteOne();
 
     res.json({ message: "Tab deleted" });
@@ -217,6 +219,80 @@ router.delete("/documents/:id", async (req, res) => {
     await doc.deleteOne();
 
     res.json({ message: "Document deleted" });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Question & Answer notes
+// ---------------------------------------------------------------------------
+
+// GET /api/study/notes?tab=<id> — list Q&A notes in a tab
+router.get("/notes", async (req, res) => {
+  try {
+    const { tab } = req.query;
+    if (!tab) return res.status(400).json({ message: "tab query param is required" });
+
+    const owned = await StudyTab.exists({ _id: tab, owner: req.userId });
+    if (!owned) return res.status(404).json({ message: "Tab not found" });
+
+    const notes = await StudyNote.find({ owner: req.userId, tab }).sort({ createdAt: 1 });
+    res.json({ notes });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// POST /api/study/notes — create a Q&A note
+router.post("/notes", async (req, res) => {
+  try {
+    const { tab, question, answer } = req.body || {};
+    if (!tab) return res.status(400).json({ message: "tab is required" });
+
+    const q = String(question || "").trim();
+    const a = String(answer || "").trim();
+    if (!q) return res.status(400).json({ message: "Question is required" });
+    if (!a) return res.status(400).json({ message: "Answer is required" });
+
+    const owned = await StudyTab.exists({ _id: tab, owner: req.userId });
+    if (!owned) return res.status(404).json({ message: "Tab not found" });
+
+    const note = await StudyNote.create({ owner: req.userId, tab, question: q, answer: a });
+    res.status(201).json({ note });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// PATCH /api/study/notes/:id — edit a Q&A note
+router.patch("/notes/:id", async (req, res) => {
+  try {
+    const note = await StudyNote.findOne({ _id: req.params.id, owner: req.userId });
+    if (!note) return res.status(404).json({ message: "Note not found" });
+
+    const q = req.body?.question !== undefined ? String(req.body.question).trim() : note.question;
+    const a = req.body?.answer !== undefined ? String(req.body.answer).trim() : note.answer;
+    if (!q) return res.status(400).json({ message: "Question is required" });
+    if (!a) return res.status(400).json({ message: "Answer is required" });
+
+    note.question = q;
+    note.answer = a;
+    await note.save();
+    res.json({ note });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// DELETE /api/study/notes/:id — delete a Q&A note
+router.delete("/notes/:id", async (req, res) => {
+  try {
+    const note = await StudyNote.findOne({ _id: req.params.id, owner: req.userId });
+    if (!note) return res.status(404).json({ message: "Note not found" });
+
+    await note.deleteOne();
+    res.json({ message: "Note deleted" });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

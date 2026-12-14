@@ -9,6 +9,10 @@ import {
   uploadStudyDocument,
   getStudyDocumentFile,
   deleteStudyDocument,
+  listStudyNotes,
+  createStudyNote,
+  updateStudyNote,
+  deleteStudyNote,
 } from "../api/study.js";
 import DashboardModeSwitch from "./DashboardModeSwitch.jsx";
 
@@ -508,6 +512,10 @@ function StudyLibrary() {
   const [pendingTitle, setPendingTitle] = useState("");
   const [addingTab, setAddingTab] = useState(false);
   const [newTabName, setNewTabName] = useState("");
+  const [notes, setNotes] = useState([]);
+  const [loadingNotes, setLoadingNotes] = useState(false);
+  const [noteForm, setNoteForm] = useState(null);
+  const [savingNote, setSavingNote] = useState(false);
   const blobRef = useRef(null);
   const fileInputRef = useRef(null);
 
@@ -543,14 +551,21 @@ function StudyLibrary() {
   useEffect(() => {
     if (!activeTabId) {
       setDocuments([]);
+      setNotes([]);
       return;
     }
     setSelectedDoc(null);
+    setNoteForm(null);
     setLoadingDocs(true);
+    setLoadingNotes(true);
     listStudyDocuments(activeTabId)
       .then((data) => setDocuments(data.documents || []))
       .catch((err) => toast.error(err.response?.data?.message || "Failed to load PDFs"))
       .finally(() => setLoadingDocs(false));
+    listStudyNotes(activeTabId)
+      .then((data) => setNotes(data.notes || []))
+      .catch((err) => toast.error(err.response?.data?.message || "Failed to load questions"))
+      .finally(() => setLoadingNotes(false));
   }, [activeTabId]);
 
   // Revoke object URLs to avoid leaks
@@ -660,6 +675,55 @@ function StudyLibrary() {
       toast.success("PDF deleted");
     } catch (err) {
       toast.error(err.response?.data?.message || "Failed to delete PDF");
+    }
+  };
+
+  const openAddNote = () => {
+    setNoteForm({ id: null, question: "", answer: "" });
+  };
+
+  const openEditNote = (note) => {
+    setNoteForm({ id: note._id, question: note.question, answer: note.answer });
+  };
+
+  const handleSaveNote = async (e) => {
+    e?.preventDefault?.();
+    if (!noteForm || !activeTabId) return;
+    const question = noteForm.question.trim();
+    const answer = noteForm.answer.trim();
+    if (!question) return toast.error("Question is required");
+    if (!answer) return toast.error("Answer is required");
+
+    setSavingNote(true);
+    try {
+      if (noteForm.id) {
+        const data = await updateStudyNote(noteForm.id, question, answer);
+        setNotes((prev) =>
+          prev.map((n) => (String(n._id) === String(data.note._id) ? data.note : n))
+        );
+        toast.success("Question updated");
+      } else {
+        const data = await createStudyNote(activeTabId, question, answer);
+        setNotes((prev) => [...prev, data.note]);
+        toast.success("Question added");
+      }
+      setNoteForm(null);
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Failed to save question");
+    } finally {
+      setSavingNote(false);
+    }
+  };
+
+  const handleDeleteNote = async (note) => {
+    if (!window.confirm("Delete this question and answer?")) return;
+    try {
+      await deleteStudyNote(note._id);
+      setNotes((prev) => prev.filter((n) => String(n._id) !== String(note._id)));
+      if (String(noteForm?.id) === String(note._id)) setNoteForm(null);
+      toast.success("Question deleted");
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Failed to delete question");
     }
   };
 
@@ -836,18 +900,29 @@ function StudyLibrary() {
                   {activeTab?.name || "Study Library"}
                 </h2>
                 <p className="text-xs text-muted">
-                  {documents.length} {documents.length === 1 ? "PDF" : "PDFs"} · stored securely on Cloudinary
+                  {documents.length} {documents.length === 1 ? "PDF" : "PDFs"} · {notes.length}{" "}
+                  {notes.length === 1 ? "question" : "questions"} · stored securely on Cloudinary
                 </p>
               </div>
-              <button
-                onClick={() => fileInputRef.current?.click()}
-                className="btn btn-primary btn-sm shrink-0"
-              >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12" />
-                </svg>
-                Upload PDF
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button onClick={openAddNote} className="btn btn-secondary btn-sm">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M9.09 9a3 3 0 1 1 4.83 2.39c-.86.64-1.42 1.32-1.42 2.11" />
+                    <path d="M12 17h.01M12 3a9 9 0 1 0 9 9" />
+                    <path d="M19 3v4M21 5h-4" />
+                  </svg>
+                  Add Question
+                </button>
+                <button
+                  onClick={() => fileInputRef.current?.click()}
+                  className="btn btn-primary btn-sm"
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12" />
+                  </svg>
+                  Upload PDF
+                </button>
+              </div>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -971,6 +1046,127 @@ function StudyLibrary() {
                 ))}
               </div>
             )}
+
+            {/* Questions & Answers */}
+            <div className="space-y-3 pt-1">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-primary flex items-center gap-2">
+                  <span className="w-6 h-6 rounded-lg bg-accent-light text-accent flex items-center justify-center">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M9.09 9a3 3 0 1 1 4.83 2.39c-.86.64-1.42 1.32-1.42 2.11" />
+                      <path d="M12 17h.01" />
+                    </svg>
+                  </span>
+                  Questions &amp; Answers
+                  <span className="badge badge-primary text-[10px]">{notes.length}</span>
+                </h3>
+                {!noteForm && (
+                  <button
+                    onClick={openAddNote}
+                    className="text-[11px] font-medium text-accent hover:text-accent-hover"
+                  >
+                    + Add question
+                  </button>
+                )}
+              </div>
+
+              {noteForm && (
+                <form
+                  onSubmit={handleSaveNote}
+                  className="rounded-xl border border-brand-300 dark:border-brand-700 bg-tertiary p-3 space-y-2"
+                >
+                  <p className="text-xs font-semibold text-primary">
+                    {noteForm.id ? "Edit question" : "New question"}
+                  </p>
+                  <input
+                    autoFocus
+                    value={noteForm.question}
+                    onChange={(e) => setNoteForm((f) => ({ ...f, question: e.target.value }))}
+                    placeholder="Question (e.g. What is the difference between let and var?)"
+                    className="input w-full text-sm"
+                    maxLength={500}
+                  />
+                  <textarea
+                    value={noteForm.answer}
+                    onChange={(e) => setNoteForm((f) => ({ ...f, answer: e.target.value }))}
+                    placeholder="Answer"
+                    rows={4}
+                    className="input w-full text-sm resize-y"
+                  />
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setNoteForm(null)}
+                      className="btn btn-secondary btn-sm"
+                      disabled={savingNote}
+                    >
+                      Cancel
+                    </button>
+                    <button type="submit" className="btn btn-primary btn-sm" disabled={savingNote}>
+                      {savingNote
+                        ? "Saving…"
+                        : noteForm.id
+                        ? "Update question"
+                        : "Save question"}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {loadingNotes ? (
+                <div className="space-y-2">
+                  {[...Array(2)].map((_, i) => (
+                    <div key={i} className="skeleton h-20 rounded-xl" />
+                  ))}
+                </div>
+              ) : notes.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-color py-6 px-4 text-center">
+                  <p className="text-sm text-muted">No questions yet</p>
+                  <p className="text-xs text-muted mt-1">
+                    Add a question and answer to revise quickly
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {notes.map((note) => (
+                    <div
+                      key={note._id}
+                      className="rounded-xl border border-color bg-secondary p-3"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="font-medium text-primary text-sm whitespace-pre-wrap break-words">
+                          {note.question}
+                        </p>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            onClick={() => openEditNote(note)}
+                            className="w-7 h-7 rounded-lg flex items-center justify-center text-muted hover:text-accent hover:bg-tertiary transition-colors"
+                            title="Edit question"
+                          >
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M12 20h9" />
+                              <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z" />
+                            </svg>
+                          </button>
+                          <button
+                            onClick={() => handleDeleteNote(note)}
+                            className="w-7 h-7 rounded-lg flex items-center justify-center text-muted hover:text-danger hover:bg-danger-light transition-colors"
+                            title="Delete question"
+                          >
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                            </svg>
+                          </button>
+                        </div>
+                      </div>
+                      <p className="text-sm text-secondary mt-2 whitespace-pre-wrap break-words">
+                        {note.answer}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>
