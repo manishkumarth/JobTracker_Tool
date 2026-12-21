@@ -67,7 +67,7 @@ router.post("/", async (req, res) => {
     // only save if at least one resume's role notes match the job title.
     if (req.body.checkResume && req.body.jobSource === "LinkedIn") {
       const profile = await CandidateProfile.findOne({ owner: req.userId });
-      const resumes = profile?.resumes || [];
+      const resumes = (profile?.resumes || []).filter((r) => !r.isDisabled);
       const match = matchResumeForJob({
         resumes,
         jobTitle: req.body.jobTitle,
@@ -347,7 +347,7 @@ router.get("/:id/resume-match", async (req, res) => {
     if (!application) return res.status(404).json({ message: "Not found" });
 
     const profile = await CandidateProfile.findOne({ owner: req.userId });
-    const resumes = profile?.resumes || [];
+    const resumes = (profile?.resumes || []).filter((r) => !r.isDisabled);
     const match = matchResumeForJob({
       resumes,
       jobTitle: application.jobTitle,

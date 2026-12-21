@@ -342,7 +342,8 @@ function publicResume(resume) {
  * }}
  */
 export function matchResumeForJob({ resumes = [], jobTitle = "", profileExperience = "", jobExperience = null } = {}) {
-  const list = Array.isArray(resumes) ? resumes : [];
+  // Disabled resumes are never considered for matching or sending.
+  const list = (Array.isArray(resumes) ? resumes : []).filter((r) => !r?.isDisabled);
   const title = String(jobTitle || "").trim();
   const base = { matched: false, resume: null, resumeId: null, score: 0, matchedTerms: [], jobTitle: title };
 
@@ -402,7 +403,7 @@ export function validateResumeForJob({ resumes = [], resumeId, jobTitle = "", jo
 // Handy for the client's "no match" explanation: every resume + whether it
 // matched, without ever exposing Cloudinary URLs.
 export function describeResumeMatches({ resumes = [], jobTitle = "", jobExperience = null } = {}) {
-  const list = Array.isArray(resumes) ? resumes : [];
+  const list = (Array.isArray(resumes) ? resumes : []).filter((r) => !r?.isDisabled);
   return list.map((resume) => {
     const notes = String(resume?.notes || "").trim();
     const result = notes

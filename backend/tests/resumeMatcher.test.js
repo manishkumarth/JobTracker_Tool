@@ -76,6 +76,27 @@ test("returns no_resumes when the user has no resumes", () => {
   assert.equal(match.reason, "no_resumes");
 });
 
+test("disabled resumes are ignored by matching, validation and descriptions", () => {
+  const allDisabled = [
+    { _id: "d1", originalName: "react.pdf", notes: "React Developer", isDisabled: true },
+    { _id: "d2", originalName: "node.pdf", notes: "Node Developer", isDisabled: true },
+  ];
+  const none = matchResumeForJob({ resumes: allDisabled, jobTitle: "React Developer" });
+  assert.equal(none.matched, false);
+  assert.equal(none.reason, "no_resumes");
+
+  const mixed = [
+    ...resumes,
+    { _id: "r-disabled", originalName: "older.pdf", notes: "React Developer", isDisabled: true },
+  ];
+  assert.equal(matchResumeForJob({ resumes: mixed, jobTitle: "React Developer" }).resumeId, "r-react");
+  assert.equal(
+    validateResumeForJob({ resumes: mixed, resumeId: "r-disabled", jobTitle: "React Developer" }).valid,
+    false
+  );
+  assert.equal(describeResumeMatches({ resumes: mixed, jobTitle: "React Developer" }).length, 3);
+});
+
 test("normalizes fullstack / reactjs / node.js aliases", () => {
   const mixed = [
     { _id: "fs", originalName: "fs.pdf", notes: "Fullstack Engineer" },

@@ -221,7 +221,7 @@ async function executePendingTasks(tasks) {
         let resumePath = null;
         if (job.selectedResumeId && profile.resumes) {
           const resume = profile.resumes.find((r) => String(r._id) === String(job.selectedResumeId));
-          if (resume) {
+          if (resume && !resume.isDisabled) {
             // Download resume to temp file
             const fs = await import("fs");
             const path = await import("path");

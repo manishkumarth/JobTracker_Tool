@@ -54,7 +54,7 @@ export default function WhatsAppMessageComposer({ contact, onClose, onSent }) {
       listResumes().catch(() => ({ resumes: [] })),
       getProfile().catch(() => null),
     ]).then(([resumeData, profileData]) => {
-      setResumes(resumeData.resumes || []);
+      setResumes((resumeData.resumes || []).filter((r) => !r.isDisabled));
       setResumesLoading(false);
       setProfile(profileData);
     });

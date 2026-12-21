@@ -176,11 +176,16 @@ async function performSend(req, params) {
     const profile = await CandidateProfile.findOne({ owner: req.userId });
     const resume = profile?.resumes?.id(resumeId);
     if (!resume) throw new HttpError(404, "Resume not found");
+    if (resume.isDisabled) {
+      throw new HttpError(409, "This resume is disabled. Enable it in Candidate Profile to use it.", {
+        code: "RESUME_DISABLED",
+      });
+    }
 
     // Never trust a client-sent resume id: it must match the job title notes.
     if (application) {
       const validation = validateResumeForJob({
-        resumes: profile.resumes,
+        resumes: profile.resumes.filter((r) => !r.isDisabled),
         resumeId,
         jobTitle: application.jobTitle,
         jobExperience: getApplicationExperience(application),
@@ -437,7 +442,7 @@ router.post("/draft", guardSlowSend, requireFeature("aiEmail"), async (req, res)
     if (!application) throw new HttpError(404, "Application not found");
 
     const profile = await CandidateProfile.findOne({ owner: req.userId });
-    const resumes = profile?.resumes || [];
+    const resumes = (profile?.resumes || []).filter((r) => !r.isDisabled);
 
     let match = null;
     let matchedResume = null;
@@ -545,7 +550,7 @@ router.post("/auto-send", guardSlowSend, requireFeature("sendEmail"), requireFea
     }
 
     const profile = await CandidateProfile.findOne({ owner: req.userId });
-    const resumes = profile?.resumes || [];
+    const resumes = (profile?.resumes || []).filter((r) => !r.isDisabled);
 
     let match = null;
     // If a manual resume ID is provided, use that resume directly (skip auto-matching)
@@ -721,7 +726,7 @@ router.post("/auto-send-multi", guardSlowSend, requireFeature("sendEmail"), requ
     }
 
     const profile = await CandidateProfile.findOne({ owner: req.userId });
-    const resumes = profile?.resumes || [];
+    const resumes = (profile?.resumes || []).filter((r) => !r.isDisabled);
 
     let match = null;
     if (manualResumeId) {
@@ -838,6 +843,9 @@ router.post("/reply", guardSlowSend, requireFeature("sendEmail"), async (req, re
     if (resumeId) {
       const profile = await CandidateProfile.findOne({ owner: req.userId });
       const resume = profile?.resumes?.id(resumeId);
+      if (resume?.isDisabled) {
+        return res.status(409).json({ message: "This resume is disabled. Enable it in Candidate Profile to use it." });
+      }
       if (resume) {
         const buffer = await fetchBuffer(resume.cloudinaryUrl);
         attachments.push({ filename: resume.originalName, content: buffer });

@@ -8,6 +8,7 @@ const resumeSchema = new mongoose.Schema(
     cloudinaryUrl: { type: String, required: true },
     size: { type: Number },
     isDefault: { type: Boolean, default: false },
+    isDisabled: { type: Boolean, default: false },
     notes: { type: String, default: "" },
     experienceMin: { type: Number, default: null },
     experienceMax: { type: Number, default: null },

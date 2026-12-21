@@ -161,9 +161,17 @@ export async function createScheduledEmail({ user, input = {} }) {
     const profile = await CandidateProfile.findOne({ owner: user._id });
     resume = profile?.resumes?.id(resumeId) || null;
     if (!resume) throw new ServiceError(404, "Resume not found", "RESUME_NOT_FOUND");
+    if (resume.isDisabled) {
+      throw new ServiceError(
+        409,
+        "The selected resume is disabled. Enable it in Candidate Profile or choose another resume.",
+        "RESUME_DISABLED"
+      );
+    }
 
+    const enabledResumes = (profile.resumes || []).filter((r) => !r.isDisabled);
     const validation = validateResumeForJob({
-      resumes: profile.resumes,
+      resumes: enabledResumes,
       resumeId,
       jobTitle: application.jobTitle,
       jobExperience: getApplicationExperience(application),
@@ -178,7 +186,7 @@ export async function createScheduledEmail({ user, input = {} }) {
           jobTitle: application.jobTitle,
           matchedResume: validation.resume,
           resumes: describeResumeMatches({
-            resumes: profile.resumes,
+            resumes: enabledResumes,
             jobTitle: application.jobTitle,
             jobExperience: getApplicationExperience(application),
           }),

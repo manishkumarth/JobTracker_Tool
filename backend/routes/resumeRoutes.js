@@ -16,7 +16,9 @@ router.post("/upload", requireFeature("resumeUpload"), upload.single("file"), as
     const profile = await CandidateProfile.findOne({ owner: req.userId });
     if (!profile) return res.status(404).json({ message: "Profile not found" });
 
-    const isFirstResume = profile.resumes.length === 0;
+    // Make the new resume the default when no enabled default exists yet
+    // (covers the first upload and replaces a missing/legacy disabled default).
+    const shouldBeDefault = !profile.resumes.some((r) => r.isDefault && !r.isDisabled);
 
     // Upload to Cloudinary
     const cloudinaryResult = await uploadToCloudinary(req.file.buffer, {
@@ -29,11 +31,10 @@ router.post("/upload", requireFeature("resumeUpload"), upload.single("file"), as
       cloudinaryPublicId: cloudinaryResult.public_id,
       cloudinaryUrl: cloudinaryResult.secure_url,
       size: req.file.size,
-      isDefault: isFirstResume,
+      isDefault: shouldBeDefault,
     };
 
-    // If this is the first resume, unset any existing default
-    if (isFirstResume) {
+    if (shouldBeDefault) {
       profile.resumes.forEach((r) => (r.isDefault = false));
     }
 
@@ -71,6 +72,24 @@ router.patch("/:resumeId", async (req, res) => {
     if (req.body.experienceMin !== undefined) resume.experienceMin = req.body.experienceMin === null ? null : Number(req.body.experienceMin);
     if (req.body.experienceMax !== undefined) resume.experienceMax = req.body.experienceMax === null ? null : Number(req.body.experienceMax);
     if (req.body.experienceFixed !== undefined) resume.experienceFixed = req.body.experienceFixed === null ? null : Number(req.body.experienceFixed);
+    if (req.body.isDisabled !== undefined) {
+      const nextDisabled = Boolean(req.body.isDisabled);
+      resume.isDisabled = nextDisabled;
+
+      if (nextDisabled) {
+        // A disabled resume can never remain the default — promote another enabled one.
+        if (resume.isDefault) {
+          resume.isDefault = false;
+          const fallback = profile.resumes.find(
+            (r) => String(r._id) !== String(resume._id) && !r.isDisabled
+          );
+          if (fallback) fallback.isDefault = true;
+        }
+      } else if (!profile.resumes.some((r) => r.isDefault && !r.isDisabled)) {
+        // Re-enabling with no active default makes this resume the default.
+        resume.isDefault = true;
+      }
+    }
     await profile.save();
 
     res.json({ resume });
@@ -87,6 +106,9 @@ router.patch("/:resumeId/default", async (req, res) => {
 
     const resume = profile.resumes.id(req.params.resumeId);
     if (!resume) return res.status(404).json({ message: "Resume not found" });
+    if (resume.isDisabled) {
+      return res.status(400).json({ message: "Enable this resume before setting it as default" });
+    }
 
     profile.resumes.forEach((r) => (r.isDefault = false));
     resume.isDefault = true;
@@ -112,9 +134,10 @@ router.delete("/:resumeId", async (req, res) => {
 
     profile.resumes.pull(req.params.resumeId);
 
-    // If deleted was default, set the first remaining as default
-    if (wasDefault && profile.resumes.length > 0) {
-      profile.resumes[0].isDefault = true;
+    // If deleted was default, set the first remaining enabled resume as default
+    if (wasDefault) {
+      const fallback = profile.resumes.find((r) => !r.isDisabled);
+      if (fallback) fallback.isDefault = true;
     }
 
     await profile.save();

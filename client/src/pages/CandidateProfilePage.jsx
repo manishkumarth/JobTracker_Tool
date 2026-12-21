@@ -6,7 +6,7 @@ import { listResumes, uploadResume, setDefaultResume, updateResume, deleteResume
 const arrToStr = (arr) => (arr || []).join(", ");
 const strToArr = (str) => str.split(",").map((s) => s.trim()).filter(Boolean);
 
-function ResumeItem({ resume, parsingId, onParse, onSetDefault, onDelete, onSaveNotes, onSaveExperience }) {
+function ResumeItem({ resume, parsingId, onParse, onSetDefault, onToggleDisabled, onDelete, onSaveNotes, onSaveExperience }) {
   const isParsing = parsingId === resume._id;
   const [notes, setNotes] = useState(resume.notes || "");
   const [editing, setEditing] = useState(false);
@@ -26,7 +26,7 @@ function ResumeItem({ resume, parsingId, onParse, onSetDefault, onDelete, onSave
   };
 
   return (
-    <div className="p-3 bg-tertiary rounded-lg space-y-2">
+    <div className={`p-3 bg-tertiary rounded-lg space-y-2 ${resume.isDisabled ? "opacity-60" : ""}`}>
       <div className="flex items-center gap-3">
       <div className="w-10 h-10 rounded-lg bg-brand-50 flex items-center justify-center shrink-0">
         <svg className="w-5 h-5 text-brand-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -41,14 +41,27 @@ function ResumeItem({ resume, parsingId, onParse, onSetDefault, onDelete, onSave
         </p>
       </div>
 
-      <div className="flex items-center gap-2 shrink-0">
-        {resume.isDefault ? (
+      <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+        {resume.isDisabled ? (
+          <span className="badge badge-warning">Disabled</span>
+        ) : resume.isDefault ? (
           <span className="badge badge-success">Default</span>
         ) : (
           <button onClick={() => onSetDefault(resume._id)} className="btn btn-sm btn-secondary">
             Set default
           </button>
         )}
+        <button
+          onClick={onToggleDisabled}
+          className={`btn btn-sm ${resume.isDisabled ? "btn-success" : "btn-secondary"}`}
+          title={
+            resume.isDisabled
+              ? "Enable this resume so it can be used again"
+              : "Disable this resume — it will no longer be used for matching or emails"
+          }
+        >
+          {resume.isDisabled ? "Enable" : "Disable"}
+        </button>
         <button
           onClick={() => onParse(resume)}
           disabled={isParsing}
@@ -308,6 +321,22 @@ masterPrompt: result.profile.masterPrompt || form.masterPrompt || "",
     }
   };
 
+  const handleToggleResumeDisabled = async (resumeId, nextDisabled) => {
+    try {
+      await updateResume(resumeId, { isDisabled: nextDisabled });
+      // Reload so any promoted default (or newly assigned default) is reflected.
+      const data = await listResumes();
+      setResumes(data.resumes || []);
+      toast.success(
+        nextDisabled
+          ? "Resume disabled — it will no longer be used"
+          : "Resume enabled — it can be used again"
+      );
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Failed to update resume");
+    }
+  };
+
   const handleSaveResumeNotes = async (resumeId, notes) => {
     const { resume } = await updateResume(resumeId, { notes });
     setResumes((prev) => prev.map((r) => (r._id === resumeId ? { ...r, notes: resume.notes } : r)));
@@ -536,6 +565,7 @@ masterPrompt: result.profile.masterPrompt || form.masterPrompt || "",
                       parsingId={parsingResumeId}
                       onParse={handleParseFromCloudinary}
                       onSetDefault={handleSetDefault}
+                      onToggleDisabled={() => handleToggleResumeDisabled(r._id, !r.isDisabled)}
                       onDelete={handleDeleteResume}
                       onSaveNotes={handleSaveResumeNotes}
                       onSaveExperience={handleSaveResumeExperience}

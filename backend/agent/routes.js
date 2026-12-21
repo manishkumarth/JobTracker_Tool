@@ -434,6 +434,9 @@ router.post("/jobs/:id/select-resume", async (req, res) => {
     const profile = await orchestrator.getCandidateProfile(req.userId);
     const resume = profile.resumes.find((r) => String(r._id) === String(resumeId));
     if (!resume) return res.status(404).json({ message: "Resume not found" });
+    if (resume.isDisabled) {
+      return res.status(400).json({ message: "This resume is disabled. Enable it in Candidate Profile to use it." });
+    }
 
     job.selectedResumeId = resume._id;
     job.resumeSelectionMode = "manual";

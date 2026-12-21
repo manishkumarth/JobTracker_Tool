@@ -56,7 +56,8 @@ Analyze how well THIS SPECIFIC RESUME matches the job. Focus on the resume's sta
  * Select the best resume for a job using the existing matcher + LLM enhancement
  */
 export async function selectBestResume({ userId, job, profile, userProviders, mode = "auto" }) {
-  const resumes = profile?.resumes || [];
+  // Disabled resumes are excluded from automatic and manual agent selection.
+  const resumes = (profile?.resumes || []).filter((r) => !r?.isDisabled);
   if (resumes.length === 0) {
     return { selected: null, reason: "No resumes available", allScores: [] };
   }

@@ -66,6 +66,9 @@ export async function sendScheduledEmail(job) {
     const profile = await CandidateProfile.findOne({ owner: user._id });
     const resume = profile?.resumes?.id(job.resumeId);
     if (!resume) throw new PermanentSendError("The resume attached to this email no longer exists");
+    if (resume.isDisabled) {
+      throw new PermanentSendError("The resume attached to this email is disabled. Enable it in Candidate Profile to send.");
+    }
     resumeName = resume.originalName || resumeName;
     try {
       const buffer = await fetchBuffer(resume.cloudinaryUrl);

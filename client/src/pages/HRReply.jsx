@@ -28,7 +28,7 @@ export default function HRReply() {
   useEffect(() => {
     listTemplates().then((d) => setTemplates(Array.isArray(d) ? d : [])).catch(() => {});
     listResumes().then((d) => {
-      const list = Array.isArray(d) ? d : d?.resumes || [];
+      const list = (Array.isArray(d) ? d : d?.resumes || []).filter((r) => !r.isDisabled);
       setResumes(list);
       const def = list.find((r) => r.isDefault);
       if (def) setResumeId(def._id);

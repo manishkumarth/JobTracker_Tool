@@ -202,6 +202,8 @@ export async function runResumeSelection({ userId, sessionId }) {
 
   const jobs = await jobDiscoveryAgent.getJobsForReview({ userId, status: ["MATCHED"], limit: 20 });
 
+  const enabledResumes = (profile.resumes || []).filter((r) => !r.isDisabled);
+
   let selected = 0;
   for (const job of jobs) {
     const result = await resumeSelectionAgent.selectBestResume({
@@ -209,7 +211,7 @@ export async function runResumeSelection({ userId, sessionId }) {
       job,
       profile,
       userProviders,
-      mode: profile.resumes.length > 1 ? "auto" : "single",
+      mode: enabledResumes.length > 1 ? "auto" : "single",
     });
 
     if (result.selected) {
@@ -414,7 +416,7 @@ export async function getAgentDashboardData(userId) {
       experience: profile.experience,
       location: profile.location,
       skillsCount: profile.skills?.length || 0,
-      resumesCount: profile.resumes?.length || 0,
+      resumesCount: (profile.resumes || []).filter((r) => !r.isDisabled).length,
     },
     jobStats: jobStats.reduce((acc, s) => ({ ...acc, [s._id]: s.count }), {}),
     recentJobs,

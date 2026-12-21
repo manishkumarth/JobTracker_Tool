@@ -741,7 +741,7 @@ export default function AIEmailGenerator({ application, onSent, onScheduled }) {
               No resume automatically matched this job title. Choose a resume to use for this email.
             </p>
             <div className="space-y-2 mb-4">
-              {(match?.resumes || []).map((r) => (
+              {(match?.resumes || []).filter((r) => !r.isDisabled).map((r) => (
                 <label key={r._id} className={`flex items-center gap-3 p-3 rounded-lg border cursor-pointer transition ${
                   manualResumeId === r._id
                     ? "border-brand-500 bg-brand-50 dark:bg-brand-950/30"
