@@ -869,7 +869,12 @@ export default function AIAgent() {
                               </td>
                               <td className="p-3 hidden lg:table-cell">
                                 {job.selectedResumeId ? (
-                                  <span className="text-xs text-brand-600 dark:text-brand-400">Selected</span>
+                                  <span
+                                    className="text-xs text-brand-600 dark:text-brand-400 break-words"
+                                    title={job.selectedResumeName || "Selected resume"}
+                                  >
+                                    {job.selectedResumeName || "Selected"}
+                                  </span>
                                 ) : (
                                   <span className="text-muted text-xs">—</span>
                                 )}

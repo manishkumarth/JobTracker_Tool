@@ -26,8 +26,8 @@ function ResumeItem({ resume, parsingId, onParse, onSetDefault, onToggleDisabled
   };
 
   return (
-    <div className={`p-3 bg-tertiary rounded-lg space-y-2 ${resume.isDisabled ? "opacity-60" : ""}`}>
-      <div className="flex items-center gap-3">
+    <div className={`p-3 bg-tertiary rounded-lg space-y-2 border ${resume.isDisabled ? "opacity-60 border-dashed border-color" : "border-transparent"}`}>
+      <div className="flex items-start gap-3">
       <div className="w-10 h-10 rounded-lg bg-brand-50 flex items-center justify-center shrink-0">
         <svg className="w-5 h-5 text-brand-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
@@ -35,13 +35,16 @@ function ResumeItem({ resume, parsingId, onParse, onSetDefault, onToggleDisabled
       </div>
 
       <div className="flex-1 min-w-0">
-        <p className="font-medium text-sm text-primary truncate">{resume.originalName}</p>
+        <p className="font-medium text-sm text-primary break-words" title={resume.originalName || ""}>
+          {resume.originalName || resume.fileName || "Resume"}
+        </p>
         <p className="text-xs text-muted">
           {(resume.size / 1024).toFixed(1)} KB &middot; {new Date(resume.uploadedAt).toLocaleDateString()}
         </p>
       </div>
+      </div>
 
-      <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+      <div className="flex flex-wrap items-center gap-2">
         {resume.isDisabled ? (
           <span className="badge badge-warning">Disabled</span>
         ) : resume.isDefault ? (
@@ -77,14 +80,13 @@ function ResumeItem({ resume, parsingId, onParse, onSetDefault, onToggleDisabled
         </button>
         <button
           onClick={() => onDelete(resume._id)}
-          className="btn btn-sm btn-icon text-danger"
+          className="btn btn-sm btn-icon text-danger ml-auto"
           title="Delete resume"
         >
           <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
           </svg>
         </button>
-      </div>
       </div>
 
       {/* Experience range — used for automatic resume selection */}

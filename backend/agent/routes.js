@@ -296,6 +296,19 @@ router.post("/run-cycle", async (req, res) => {
 // Job Management
 // ──────────────────────────────────────────────────────────────────────────────
 
+// Attach the selected resume's file name so the UI can show which resume is used.
+async function attachSelectedResumeNames(userId, jobs) {
+  if (!jobs.length) return jobs;
+  const profile = await orchestrator.getCandidateProfile(userId);
+  const resumes = profile?.resumes || [];
+  return jobs.map((job) => ({
+    ...job,
+    selectedResumeName: job.selectedResumeId
+      ? resumes.find((r) => String(r._id) === String(job.selectedResumeId))?.originalName || ""
+      : "",
+  }));
+}
+
 // GET /api/agent/jobs — List agent jobs with filters
 router.get("/jobs", async (req, res) => {
   try {
@@ -327,7 +340,7 @@ router.get("/jobs", async (req, res) => {
     const total = await AgentJob.countDocuments(query);
 
     res.json({
-      jobs,
+      jobs: await attachSelectedResumeNames(req.userId, jobs),
       pagination: {
         page: Number(page),
         limit: Number(limit),
@@ -345,7 +358,8 @@ router.get("/jobs/:id", async (req, res) => {
   try {
     const job = await AgentJob.findOne({ _id: req.params.id, owner: req.userId }).lean();
     if (!job) return res.status(404).json({ message: "Job not found" });
-    res.json(job);
+    const [enriched] = await attachSelectedResumeNames(req.userId, [job]);
+    res.json(enriched);
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
