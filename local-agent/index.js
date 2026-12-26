@@ -23,7 +23,9 @@ import { searchLinkedInJobs, applyToLinkedInJob } from "./linkedinAutomation.js"
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-dotenv.config({ path: path.join(__dirname, ".env") });
+dotenv.config({
+  path: process.env.JOBTRACKR_ENV_PATH || path.join(__dirname, ".env"),
+});
 
 const CONFIG = {
   backendUrl: process.env.BACKEND_URL || "https://j-tracker-tool.vercel.app",

@@ -1,0 +1,66 @@
+{
+  "name": "jobtrackr-agent-desktop",
+  "version": "1.0.0",
+  "description": "JobTrackr Agent desktop application",
+  "main": "src/main.js",
+  "author": "JobTrackr",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis --x64 --publish never"
+  },
+  "dependencies": {
+    "axios": "^1.6.0",
+    "dotenv": "^16.3.0",
+    "playwright": "^1.40.0",
+    "ws": "^8.14.0"
+  },
+  "devDependencies": {
+    "electron": "^33.4.11",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.jobtrackr.agent",
+    "productName": "JobTrackr Agent",
+    "copyright": "Copyright (c) 2026 JobTrackr",
+    "compression": "maximum",
+    "electronLanguages": [
+      "en-US"
+    ],
+    "asar": false,
+    "npmRebuild": false,
+    "directories": {
+      "output": "dist",
+      "buildResources": "assets"
+    },
+    "files": [
+      "src/**/*",
+      "agent/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "JobTrackr-Agent-Setup.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "JobTrackr Agent",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "JobTrackr-Agent-Setup.${ext}"
+    }
+  }
+}

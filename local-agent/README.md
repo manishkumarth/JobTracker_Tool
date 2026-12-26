@@ -2,46 +2,50 @@
 
 The Local Browser Agent runs on **your own laptop** and connects to your JobTrackr account. It discovers jobs on LinkedIn, reads match results from the backend, and applies using your locally installed Chrome browser. You can watch every step in the JobTrackr **AI Agent** page.
 
-> **Why a desktop package and not an Android APK?**
-> Applying to jobs needs a desktop browser with your LinkedIn session. An Android APK cannot control Chrome or reuse your logins on a Windows, macOS, or Linux laptop. The download from JobTrackr is a portable desktop ZIP that runs on laptops. It is not an Android app.
+> **Why a desktop app and not an Android APK?**
+> Applying to jobs needs a desktop browser with your LinkedIn session. An Android APK cannot control Chrome or reuse your logins on a Windows, macOS, or Linux laptop. The download from JobTrackr is a Windows desktop installer (`JobTrackr-Agent-Setup.exe`). It is not an Android app.
+
+This folder contains the agent engine source. The desktop installer wraps it in the **JobTrackr Agent** app and is built from `desktop/` using `scripts/build-desktop-agent.mjs`.
 
 ## What you need
 
 - Windows 10/11 (x64), macOS, or Linux laptop
 - Google Chrome installed
 - A JobTrackr account
-- For Windows: nothing else - the portable package includes a Node.js runtime
+- For Windows: nothing else - the desktop installer includes the app and its runtime
 - For macOS/Linux: Node.js 18 or newer (`https://nodejs.org`)
 
-## Quick start (Windows)
+## Quick start (Windows desktop app)
 
-1. On the JobTrackr website, open **AI Agent -> Overview** and click **Download for Windows**.
-2. Extract the ZIP to a folder you can write to, for example `Documents\jobtrackr-agent`.
-3. Open the extracted `jobtrackr-local-agent` folder and double-click **`start-agent.bat`**.
-4. On first run, enter:
-   - Backend URL (press Enter to use `https://j-tracker-tool.vercel.app`)
-   - Your JobTrackr email and password
-5. The agent opens Chrome and waits for commands. Keep the black terminal window open while the agent runs.
-6. Go back to **AI Agent** in JobTrackr and click **Start Agent** (or use the local control API below).
+1. On the JobTrackr website, open **AI Agent -> Overview** and click **Download installer (.exe)**.
+2. Run `JobTrackr-Agent-Setup.exe` and finish the installer. It creates a desktop shortcut and a Start Menu entry for **JobTrackr Agent**.
+3. Open **JobTrackr Agent**, enter your JobTrackr email and password, and click **Save & Start Agent**.
+4. Log in to LinkedIn in the Chrome window that opens.
 
-The first time Chrome opens with the agent's profile, log in to LinkedIn in that window. The session is saved in your local browser profile (`~/.jobtrackr-browser-profile` by default), so you will not need to log in on every run.
+The app includes everything it needs and stores your login only on your computer. Keep this source folder only if you want to run the agent manually with Node.js:
 
-Your JobTrackr password is stored only in the `.env` file inside the agent folder on your laptop. It is not uploaded to the website or included in the ZIP.
+```bash
+cd local-agent
+npm install
+npm start
+```
 
-## Quick start (macOS / Linux)
+## Running on macOS / Linux (from source)
 
-1. Download and extract the same ZIP.
-2. Install Node.js 18 or newer if you do not already have it.
-3. Open Terminal in the extracted `jobtrackr-local-agent` folder.
-4. Run:
+The website installer is currently for Windows. On macOS or Linux, run the agent from source:
+
+1. Install Node.js 18 or newer.
+2. Open Terminal in this `local-agent` folder.
+3. Run:
 
    ```bash
+   npm install
    bash start-agent.sh
    ```
 
    On macOS you can also run `bash start-agent.command`.
 
-5. Complete the first-run prompts, then click **Start Agent** in JobTrackr.
+4. Complete the first-run prompts, then click **Start Agent** in JobTrackr.
 
 ## Using your normal Chrome session (optional, advanced)
 
@@ -125,4 +129,4 @@ To start the agent when you log in to Windows, create a shortcut to `start-agent
 - **LinkedIn shows a CAPTCHA or verification page**: Complete it manually in the opened Chrome window. The agent pauses and reports `BLOCKED_VERIFICATION` instead of trying to bypass it.
 - **"Session not found"**: The backend may have restarted; restart the agent and click Start Agent again.
 - **"Heartbeat failed"**: Check your internet connection and `BACKEND_URL`.
-- **Windows SmartScreen warning**: The package uses the official Node.js runtime and is distributed as a ZIP, not a signed installer. Choose "More info -> Run anyway" only if you downloaded it from the JobTrackr website.
+- **Windows SmartScreen warning**: The installer is not code-signed yet, so Windows may show "Windows protected your PC". Choose "More info -> Run anyway" only if you downloaded `JobTrackr-Agent-Setup.exe` from the JobTrackr website.

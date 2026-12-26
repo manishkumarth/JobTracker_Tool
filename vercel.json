@@ -44,8 +44,8 @@
       "dest": "/client/jobtrackr.apk"
     },
     {
-      "src": "/downloads/jobtrackr-local-agent.zip",
-      "dest": "/client/downloads/jobtrackr-local-agent.zip"
+      "src": "/downloads/JobTrackr-Agent-Setup.exe",
+      "dest": "/client/downloads/JobTrackr-Agent-Setup.exe"
     },
     {
       "handle": "filesystem"
