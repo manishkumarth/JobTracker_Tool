@@ -63,6 +63,8 @@ const STATUS_LABELS = {
   SKIPPED: "Skipped",
 };
 
+const LOCAL_AGENT_DOWNLOAD_URL = "/downloads/jobtrackr-local-agent.zip";
+
 const PORTAL_ICONS = {
   naukri: (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
@@ -451,6 +453,75 @@ export default function AIAgent() {
           {/* Overview Tab */}
           {activeTab === "overview" && (
             <div className="space-y-6">
+              {/* Laptop agent download */}
+              <div className="rounded-2xl border border-color bg-tertiary/30 p-5">
+                <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div className="w-11 h-11 rounded-xl bg-brand-100 dark:bg-brand-900/40 flex items-center justify-center shrink-0">
+                      <svg className="w-6 h-6 text-brand-600 dark:text-brand-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
+                        <rect x="3" y="4" width="18" height="12" rx="2" />
+                        <path d="M2 20h20M12 16v4M8 20h8" />
+                      </svg>
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="font-semibold text-primary">Use the AI Agent on your laptop</h3>
+                        <span className="badge badge-info text-[10px]">Windows portable ZIP</span>
+                      </div>
+                      <p className="text-sm text-muted mt-1 leading-relaxed">
+                        Download the JobTrackr Local Agent and run it on your own computer. It works with your local Chrome and LinkedIn session, while this page controls it and shows live progress.
+                      </p>
+                    </div>
+                  </div>
+                  <a
+                    href={LOCAL_AGENT_DOWNLOAD_URL}
+                    download
+                    className="btn btn-primary btn-sm whitespace-nowrap shrink-0 self-start"
+                  >
+                    <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M12 3v12M7 10l5 5 5-5M4 21h16" />
+                    </svg>
+                    Download for Windows
+                  </a>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 mt-5">
+                  {[
+                    {
+                      title: "Download & extract",
+                      text: "Save the ZIP and unzip it to a folder you can write to, such as Documents\\jobtrackr-agent.",
+                    },
+                    {
+                      title: "Run the launcher",
+                      text: "Double-click start-agent.bat. On macOS or Linux, run bash start-agent.sh (Node.js 18+ required there).",
+                    },
+                    {
+                      title: "Connect your account",
+                      text: "Enter your JobTrackr login on first run. It is saved only on your computer in the local .env file.",
+                    },
+                    {
+                      title: "Start from this page",
+                      text: "Log in to LinkedIn in the Chrome window that opens, then click Start Agent on this page.",
+                    },
+                  ].map((step, index) => (
+                    <div key={step.title} className="rounded-xl bg-white/70 dark:bg-tertiary/40 border border-color p-3">
+                      <div className="flex items-center gap-2 mb-1">
+                        <span className="w-5 h-5 rounded-full bg-brand-100 dark:bg-brand-900/40 text-brand-600 dark:text-brand-400 flex items-center justify-center text-[11px] font-bold shrink-0">
+                          {index + 1}
+                        </span>
+                        <p className="text-sm font-semibold text-primary">{step.title}</p>
+                      </div>
+                      <p className="text-xs text-muted leading-relaxed">{step.text}</p>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex flex-col gap-1 mt-4 text-xs text-muted">
+                  <p>Requires Google Chrome. The Windows download includes its own Node.js runtime and needs no admin install; your JobTrackr password and browser cookies never leave your laptop.</p>
+                  <p><strong className="text-secondary">Not an Android APK:</strong> job applications need a desktop Chrome session with your LinkedIn login, so the agent is packaged as a laptop app instead of a phone app.</p>
+                </div>
+              </div>
+
               {/* Stats Grid */}
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                 {[
