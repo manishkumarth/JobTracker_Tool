@@ -9,6 +9,7 @@ Windows desktop application wrapper for the JobTrackr Local Browser Agent.
 - Runs the bundled agent engine inside the app using Electron's built-in Node runtime.
 - Starts, stops, and monitors the local agent on `http://127.0.0.1:3456`.
 - Shows a live activity log and links to the JobTrackr AI Agent page in the default browser.
+- Applies step by step with a visible Skydive-style cursor (Easy Apply and external company-site flows) and pauses for manual action on verification or unanswered required fields.
 
 ## Development
 

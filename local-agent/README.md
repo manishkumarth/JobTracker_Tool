@@ -7,6 +7,13 @@ The Local Browser Agent runs on **your own laptop** and connects to your JobTrac
 
 This folder contains the agent engine source. The desktop installer wraps it in the **JobTrackr Agent** app and is built from `desktop/` using `scripts/build-desktop-agent.mjs`.
 
+## How applications are filled
+
+- The agent moves a visible Skydive-style cursor to each control before acting, and shows a short label such as **Easy Apply**, **Next**, **Submit application**, or **Fill: Email address**.
+- **Easy Apply** is completed step by step: open the form, fill known fields, answer dropdowns/radios/required consents, click **Next/Review**, and click **Submit application**.
+- **Apply on company website** jobs open the company site in the same browser, then use the same cursor-driven fill/Next/Submit steps.
+- It only reports **SUBMITTED** after a confirmation is detected. CAPTCHA, OTP, login walls, or unanswered required fields pause the run as **MANUAL_ACTION_REQUIRED** with the browser left open.
+
 ## What you need
 
 - Windows 10/11 (x64), macOS, or Linux laptop

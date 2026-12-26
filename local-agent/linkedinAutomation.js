@@ -417,6 +417,251 @@ async function firstVisible(page, selectors) {
   return null;
 }
 
+/**
+ * Skydive-style visual cursor. Injects a small, click-through cursor overlay
+ * into the page and glides it to the target before every click. The real
+ * Playwright mouse is also moved to the same point so hover states fire.
+ */
+function installCursorInPage() {
+  if (window.__jobtrackrCursorState && window.__jobtrackrCursorState.host?.isConnected) {
+    return true;
+  }
+
+  const host = document.createElement("div");
+  host.id = "jobtrackr-cursor-host";
+  host.style.cssText = "position:fixed;inset:0;width:0;height:0;pointer-events:none;z-index:2147483647;";
+  const shadow = host.attachShadow({ mode: "open" });
+  shadow.innerHTML = `
+    <style>
+      :host { all: initial; }
+      .jt-layer { position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: 2147483647; }
+      .jt-cursor {
+        position: fixed; left: 0; top: 0; width: 26px; height: 26px;
+        pointer-events: none; will-change: transform;
+        filter: drop-shadow(0 3px 5px rgba(0, 0, 0, 0.38));
+      }
+      .jt-cursor svg { width: 26px; height: 26px; display: block; transition: transform 0.12s ease; transform-origin: 3px 3px; }
+      .jt-cursor.pressed svg { transform: scale(0.82); }
+      .jt-label {
+        position: absolute; left: 21px; top: 22px; max-width: 260px;
+        padding: 6px 10px; border-radius: 8px;
+        background: linear-gradient(135deg, #4f46e5, #6366f1);
+        color: #ffffff; font: 600 12px/1.25 "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        box-shadow: 0 6px 18px rgba(15, 23, 42, 0.32);
+        opacity: 0; transform: translateY(-4px);
+        transition: opacity 0.16s ease, transform 0.16s ease;
+      }
+      .jt-label.show { opacity: 1; transform: translateY(0); }
+      .jt-ripple {
+        position: fixed; left: 0; top: 0; width: 42px; height: 42px;
+        margin: -21px 0 0 -21px; border-radius: 50%;
+        border: 2px solid rgba(99, 102, 241, 0.95);
+        background: rgba(99, 102, 241, 0.2);
+        opacity: 0; transform: scale(0.3);
+      }
+      .jt-ripple.pulse { animation: jt-click-pulse 0.42s ease-out; }
+      @keyframes jt-click-pulse {
+        0% { opacity: 0.95; transform: scale(0.35); }
+        100% { opacity: 0; transform: scale(1.55); }
+      }
+    </style>
+    <div class="jt-layer">
+      <div class="jt-ripple"></div>
+      <div class="jt-cursor">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M3 2.2 L3 19.2 L8.2 14.3 L11.8 21.6 L14.9 20.1 L11.2 13.1 L18 13.1 Z"
+                fill="#ffffff" stroke="#111827" stroke-width="1.6" stroke-linejoin="round" />
+          <circle cx="16.8" cy="5.4" r="2.1" fill="#6366f1" />
+        </svg>
+        <div class="jt-label"></div>
+      </div>
+    </div>
+  `;
+  // Prefer a constructed stylesheet: it keeps working on sites whose Content
+  // Security Policy blocks inline <style> elements. Keep the inline <style> as fallback.
+  try {
+    const styleEl = shadow.querySelector("style");
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(styleEl.textContent);
+    shadow.adoptedStyleSheets = [sheet];
+    styleEl.remove();
+  } catch (e) {
+    // inline <style> remains
+  }
+  (document.documentElement || document.body).appendChild(host);
+
+  window.__jobtrackrCursorState = {
+    host,
+    cursor: shadow.querySelector(".jt-cursor"),
+    label: shadow.querySelector(".jt-label"),
+    ripple: shadow.querySelector(".jt-ripple"),
+    pos: null,
+    moves: 0,
+    labelTimer: null,
+  };
+  return true;
+}
+
+/**
+ * Glide the visual cursor to a Locator / ElementHandle. Returns true if the
+ * cursor was moved, false for hidden or missing targets (callers still click).
+ */
+async function glideCursor(page, target, options = {}) {
+  const { label = "", duration = 460 } = options;
+  if (!page || page.isClosed() || !target) return false;
+
+  let box = null;
+  try {
+    await target.scrollIntoViewIfNeeded({ timeout: 2500 }).catch(() => {});
+    box = await target.boundingBox().catch(() => null);
+  } catch (e) {
+    box = null;
+  }
+  if (!box || box.width <= 0 || box.height <= 0) return false;
+
+  try {
+    await page.evaluate(installCursorInPage);
+    const moved = await page.evaluate(
+      async ({ rawX, rawY, labelText, moveDuration }) => {
+        const state = window.__jobtrackrCursorState;
+        if (!state) return false;
+
+        const vw = window.innerWidth || 1280;
+        const vh = window.innerHeight || 720;
+        const tx = Math.max(2, Math.min(rawX, vw - 2));
+        const ty = Math.max(2, Math.min(rawY, vh - 2));
+        const from = state.pos || { x: Math.round(vw / 2), y: Math.round(vh / 2) };
+
+        if (state.labelTimer) {
+          clearTimeout(state.labelTimer);
+          state.labelTimer = null;
+        }
+        if (labelText) {
+          state.label.textContent = labelText;
+          state.label.classList.add("show");
+        } else {
+          state.label.classList.remove("show");
+        }
+
+        const applyPosition = (x, y) => {
+          state.cursor.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+          state.ripple.style.left = `${x}px`;
+          state.ripple.style.top = `${y}px`;
+          state.pos = { x, y };
+        };
+
+        state.moves += 1;
+
+        if (document.hidden || moveDuration <= 0) {
+          applyPosition(tx, ty);
+        } else {
+          await new Promise((resolve) => {
+            const startedAt = performance.now();
+            const distance = Math.hypot(tx - from.x, ty - from.y);
+            const travel = Math.min(moveDuration, Math.max(140, distance * 0.85));
+            const step = (now) => {
+              const t = Math.min(1, (now - startedAt) / travel);
+              const eased = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+              // Slight arc makes the movement feel like a hand, not a straight teleport.
+              const arc = Math.sin(Math.PI * t) * Math.min(28, distance * 0.08);
+              applyPosition(
+                from.x + (tx - from.x) * eased,
+                from.y + (ty - from.y) * eased - arc
+              );
+              if (t < 1) requestAnimationFrame(step);
+              else {
+                applyPosition(tx, ty);
+                resolve();
+              }
+            };
+            requestAnimationFrame(step);
+          });
+        }
+
+        if (labelText) {
+          state.labelTimer = setTimeout(() => {
+            state.label.classList.remove("show");
+          }, 1800);
+        }
+        return true;
+      },
+      {
+        rawX: box.x + box.width / 2,
+        rawY: box.y + box.height / 2,
+        labelText: label,
+        moveDuration: duration,
+      }
+    );
+    return Boolean(moved);
+  } catch (e) {
+    return false;
+  }
+}
+
+async function pressCursor(page) {
+  try {
+    await page.evaluate(() => {
+      const state = window.__jobtrackrCursorState;
+      if (!state || !state.pos) return;
+      state.ripple.classList.remove("pulse");
+      // Force reflow so the animation restarts on rapid consecutive clicks.
+      void state.ripple.offsetWidth;
+      state.ripple.style.left = `${state.pos.x}px`;
+      state.ripple.style.top = `${state.pos.y}px`;
+      state.ripple.classList.add("pulse");
+      state.cursor.classList.add("pressed");
+      setTimeout(() => state.cursor.classList.remove("pressed"), 150);
+    });
+  } catch (e) {
+    // The overlay is decorative; clicking still proceeds.
+  }
+}
+
+/**
+ * Move the visible cursor to the target, click it, and show a press ripple.
+ * Falls back to a normal Playwright click when the overlay cannot be drawn.
+ */
+async function clickWithCursor(page, target, options = {}) {
+  const { label = "", duration = 460, timeout = 6000, force = false, afterClick = 220 } = options;
+  const moved = await glideCursor(page, target, { label, duration });
+
+  if (moved) {
+    try {
+      // Move the real (invisible) pointer too so :hover handlers run.
+      const box = await target.boundingBox().catch(() => null);
+      if (box) {
+        const point = await page.evaluate(
+          ({ x, y }) => ({
+            x: Math.max(2, Math.min(x, (window.innerWidth || 1280) - 2)),
+            y: Math.max(2, Math.min(y, (window.innerHeight || 720) - 2)),
+          }),
+          { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+        );
+        await page.mouse.move(point.x, point.y, { steps: 8 }).catch(() => {});
+      }
+    } catch (e) {
+      // hover movement is best-effort
+    }
+    await page.waitForTimeout(70).catch(() => {});
+    await pressCursor(page);
+  }
+
+  let clicked = true;
+  try {
+    await target.click({ timeout, force });
+  } catch (e) {
+    try {
+      await target.click({ timeout: 3500, force: true });
+    } catch (e2) {
+      clicked = false;
+    }
+  }
+
+  if (afterClick > 0) await page.waitForTimeout(afterClick).catch(() => {});
+  return { moved, clicked };
+}
+
 async function bodyText(target) {
   try {
     return (await target.locator("body").innerText({ timeout: 3000 })) || "";
@@ -738,7 +983,12 @@ async function fillFormFields(target, profile, resumePath, result, options, thin
           value = String(value).replace(/[^\d.]/g, "");
           if (!value) continue;
         }
+        await glideCursor(target, field, {
+          label: `Fill: ${info.label || info.name || "field"}`.slice(0, 48),
+          duration: 280,
+        });
         await field.fill(String(value));
+        await target.waitForTimeout(120);
         record(`Filled "${info.label || info.name || "field"}"`);
       }
     } catch (e) {
@@ -807,7 +1057,12 @@ async function fillFormFields(target, profile, resumePath, result, options, thin
       }
 
       if (choice) {
+        await glideCursor(target, select, {
+          label: `Select: ${info.label || info.name || "option"}`.slice(0, 48),
+          duration: 280,
+        });
         await select.selectOption(choice.value);
+        await target.waitForTimeout(120);
         record(`Selected "${choice.text}" for "${info.label || info.name || "dropdown"}"`);
       }
     } catch (e) {
@@ -819,7 +1074,9 @@ async function fillFormFields(target, profile, resumePath, result, options, thin
   try {
     const groups = await target.$$eval('input[type="radio"]', (radios) => {
       const map = {};
+      let radioIndex = 0;
       for (const radio of radios) {
+        const currentIndex = radioIndex++;
         const name = radio.name || radio.id;
         if (!name) continue;
         if (!map[name]) map[name] = { name, hasChecked: false, options: [] };
@@ -831,7 +1088,7 @@ async function fillFormFields(target, profile, resumePath, result, options, thin
         const text = (labelEl?.textContent || wrapping?.textContent || radio.value || "")
           .replace(/\s+/g, " ")
           .trim();
-        map[name].options.push({ value: radio.value, text: text.slice(0, 120), id: radio.id });
+        map[name].options.push({ value: radio.value, text: text.slice(0, 120), id: radio.id, index: currentIndex });
       }
       return Object.values(map).filter((group) => !group.hasChecked && group.options.length);
     });
@@ -861,6 +1118,16 @@ async function fillFormFields(target, profile, resumePath, result, options, thin
       if (!chosen && scope === "easy") chosen = group.options[0];
 
       if (chosen) {
+        try {
+          const radioLocator = target.locator('input[type="radio"]').nth(chosen.index);
+          await glideCursor(target, radioLocator, {
+            label: `Choose: ${chosen.text || chosen.value}`.slice(0, 48),
+            duration: 280,
+          });
+          await pressCursor(target);
+        } catch (e) {
+          // cursor movement is best-effort
+        }
         await target.evaluate(
           ({ name, value }) => {
             const el = Array.from(document.querySelectorAll('input[type="radio"]')).find(
@@ -889,9 +1156,15 @@ async function fillFormFields(target, profile, resumePath, result, options, thin
           label: (node.closest("label")?.textContent || node.getAttribute("aria-label") || "").trim().slice(0, 150),
         }));
         if (!info.required) continue;
+        await glideCursor(target, box, {
+          label: "Accept required consent",
+          duration: 280,
+        });
+        await pressCursor(target);
         await box.check({ force: true }).catch(async () => {
           await box.click({ force: true }).catch(() => {});
         });
+        await target.waitForTimeout(120);
         record(`Checked required consent "${info.label || "checkbox"}"`);
       } catch (e) {
         // skip checkbox
@@ -941,10 +1214,19 @@ export async function applyLinkedInEasyApply(page, job, profile, resumePath, opt
       return result;
     }
 
-    think("start", "Found Easy Apply button — opening the application form");
-    await easyApplyBtn.click();
+    think("start", "Found Easy Apply button — moving the cursor there and clicking it");
+    const easyClick = await clickWithCursor(page, easyApplyBtn, {
+      label: "Easy Apply",
+      duration: 620,
+    });
+    if (!easyClick.clicked) {
+      result.status = "FAILED";
+      result.error = "Could not click the Easy Apply button";
+      think("error", "Could not click the Easy Apply button.");
+      return result;
+    }
     await page.waitForTimeout(2000);
-    result.steps.push("Clicked Easy Apply");
+    result.steps.push("Moved cursor and clicked Easy Apply");
 
     const sharedOptions = { ...options, __askState: { count: 0 } };
     let stepCount = 0;
@@ -990,11 +1272,18 @@ export async function applyLinkedInEasyApply(page, job, profile, resumePath, opt
       ]);
 
       if (submitBtn) {
-        think("submit", "Clicking Submit application");
-        await submitBtn.click().catch(async () => {
-          await submitBtn.click({ force: true }).catch(() => {});
+        think("submit", "Moving the cursor to Submit application and clicking it");
+        const submitClick = await clickWithCursor(page, submitBtn, {
+          label: "Submit application",
+          duration: 540,
         });
-        result.steps.push("Clicked Submit");
+        if (!submitClick.clicked) {
+          result.status = "FAILED";
+          result.error = "Could not click the Submit application button";
+          think("error", result.error);
+          return result;
+        }
+        result.steps.push("Moved cursor and clicked Submit");
         await page.waitForTimeout(3000);
 
         confirmation = await detectConfirmation(page, "dialog");
@@ -1023,11 +1312,18 @@ export async function applyLinkedInEasyApply(page, job, profile, resumePath, opt
 
       if (nextBtn) {
         const label = (await nextBtn.innerText().catch(() => "Next")).trim() || "Next";
-        think("next", `Clicking "${label}" to continue`);
-        await nextBtn.click().catch(async () => {
-          await nextBtn.click({ force: true }).catch(() => {});
+        think("next", `Moving the cursor to "${label}" and clicking to continue`);
+        const nextClick = await clickWithCursor(page, nextBtn, {
+          label,
+          duration: 460,
         });
-        result.steps.push(`Clicked ${label}`);
+        if (!nextClick.clicked) {
+          result.status = "MANUAL_ACTION_REQUIRED";
+          result.error = `Could not click "${label}". Please continue in the open browser.`;
+          think("manual", result.error);
+          return result;
+        }
+        result.steps.push(`Moved cursor and clicked ${label}`);
         await page.waitForTimeout(1500);
 
         const pageText = (await bodyText(page)).slice(0, 4000);
@@ -1099,13 +1395,20 @@ export async function applyLinkedInExternalApply(page, job, profile, resumePath,
       return result;
     }
 
-    think("external", "Clicking 'Apply on company website' — opening the company's application page");
+    think("external", "Moving the cursor to 'Apply on company website' and clicking it — opening the company's application page");
     const context = page.context();
     let target = page;
     const popupPromise = context.waitForEvent("page", { timeout: 12000 }).catch(() => null);
-    await externalControl.click().catch(async () => {
-      await externalControl.click({ force: true }).catch(() => {});
+    const externalClick = await clickWithCursor(page, externalControl, {
+      label: "Apply on company website",
+      duration: 620,
     });
+    if (!externalClick.clicked) {
+      result.status = "MANUAL_ACTION_REQUIRED";
+      result.error = "Could not click the company website apply button. Browser left open for manual action.";
+      think("manual", result.error);
+      return result;
+    }
     const popup = await popupPromise;
     await page.waitForTimeout(1000);
     if (popup) target = popup;
@@ -1177,11 +1480,18 @@ export async function applyLinkedInExternalApply(page, job, profile, resumePath,
       ]);
 
       if (submitBtn) {
-        think("submit", "Clicking Submit on the company site");
-        await submitBtn.click().catch(async () => {
-          await submitBtn.click({ force: true }).catch(() => {});
+        think("submit", "Moving the cursor to Submit on the company site and clicking it");
+        const submitClick = await clickWithCursor(target, submitBtn, {
+          label: "Submit application",
+          duration: 540,
         });
-        result.steps.push("Clicked Submit on company site");
+        if (!submitClick.clicked) {
+          result.status = "MANUAL_ACTION_REQUIRED";
+          result.error = "Could not click the Submit button on the company site. Please finish in the open browser tab.";
+          think("manual", result.error);
+          return result;
+        }
+        result.steps.push("Moved cursor and clicked Submit on company site");
         await target.waitForTimeout(3500);
 
         confirmation = await detectConfirmation(target);
@@ -1211,20 +1521,35 @@ export async function applyLinkedInExternalApply(page, job, profile, resumePath,
 
       if (nextBtn) {
         const label = (await nextBtn.innerText().catch(() => "Next")).trim() || "Next";
-        think("next", `Clicking "${label}" to continue on the company site`);
-        await nextBtn.click().catch(async () => {
-          await nextBtn.click({ force: true }).catch(() => {});
+        think("next", `Moving the cursor to "${label}" and clicking it to continue on the company site`);
+        const nextClick = await clickWithCursor(target, nextBtn, {
+          label,
+          duration: 460,
         });
-        result.steps.push(`Clicked ${label}`);
+        if (!nextClick.clicked) {
+          result.status = "MANUAL_ACTION_REQUIRED";
+          result.error = `Could not click "${label}" on the company site. Please continue in the open browser tab.`;
+          think("manual", result.error);
+          return result;
+        }
+        result.steps.push(`Moved cursor and clicked ${label}`);
         await target.waitForTimeout(1800);
         continue;
       }
 
       if (startBtn) {
-        think("next", "Clicking the company site's Apply/Start button");
-        await startBtn.click().catch(async () => {
-          await startBtn.click({ force: true }).catch(() => {});
+        think("next", "Moving the cursor to the company site's Apply/Start button and clicking it");
+        const startClick = await clickWithCursor(target, startBtn, {
+          label: "Apply",
+          duration: 520,
         });
+        if (!startClick.clicked) {
+          result.status = "MANUAL_ACTION_REQUIRED";
+          result.error = "Could not click the Apply/Start button on the company site. Please continue in the open browser tab.";
+          think("manual", result.error);
+          return result;
+        }
+        result.steps.push("Moved cursor and clicked the company site's Apply/Start button");
         await target.waitForTimeout(2500);
         continue;
       }
