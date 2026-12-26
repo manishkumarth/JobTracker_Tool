@@ -139,7 +139,9 @@ export async function runJobDiscovery({ userId, sessionId, settings, profile, us
 }
 
 /**
- * Process jobs returned from local agent
+ * Process jobs returned from local agent.
+ * When the optimizing session is running, immediately continue the pipeline
+ * (matching → resume selection → apply queue) so "Start Agent" actually applies.
  */
 export async function processDiscoveredJobsFromAgent({ userId, sessionId, rawJobs }) {
   const settings = await getOrCreateAgentSettings(userId);
@@ -155,18 +157,40 @@ export async function processDiscoveredJobsFromAgent({ userId, sessionId, rawJob
     userProviders,
   });
 
+  const session = await AgentSession.findById(sessionId);
+  if (session?.status === "running" && (results.created > 0 || results.updated > 0)) {
+    const autoPipeline = { matching: null, resumeSelection: null, application: null };
+    try {
+      autoPipeline.matching = await runJobMatching({ userId, sessionId });
+      autoPipeline.resumeSelection = await runResumeSelection({ userId, sessionId });
+      autoPipeline.application = await runApplicationSubmission({ userId, sessionId });
+    } catch (err) {
+      console.error("Auto pipeline after discovery failed:", err.message);
+      autoPipeline.error = err.message;
+    }
+    results.autoPipeline = autoPipeline;
+  }
+
   return results;
 }
 
 /**
- * Run job matching for pending jobs
+ * Run job matching for pending jobs that have not been scored yet
  */
 export async function runJobMatching({ userId, sessionId }) {
   const settings = await getOrCreateAgentSettings(userId);
   const profile = await getCandidateProfile(userId);
   const userProviders = await getUserProviders(userId);
 
-  const jobs = await jobDiscoveryAgent.getJobsForReview({ userId, status: ["DISCOVERED"], limit: 50 });
+  // Only unscored jobs: jobs already scored below the threshold keep their
+  // matchScore so they are not sent to the LLM again on every cycle.
+  const jobs = await AgentJob.find({
+    owner: userId,
+    status: "DISCOVERED",
+    $or: [{ matchScore: null }, { matchScore: { $exists: false } }],
+  })
+    .sort({ createdAt: -1 })
+    .limit(50);
 
   let matched = 0;
   for (const job of jobs) {
@@ -181,6 +205,21 @@ export async function runJobMatching({ userId, sessionId }) {
         salaryMatch: match.salaryMatch,
       };
       job.status = match.score >= settings.discovery.minMatchScore ? "MATCHED" : "DISCOVERED";
+      // High-scoring jobs can auto-apply when approval is not required.
+      job.requiresApproval =
+        !!settings.application.requiresApproval &&
+        !(match.score >= settings.application.autoApplyThreshold);
+      appendThought(
+        job,
+        "matched",
+        `Match score ${match.score}% — ${job.status === "MATCHED" ? "above" : "below"} match threshold (${settings.discovery.minMatchScore}%)`
+      );
+      job.activity.push({
+        type: "matched",
+        message: `Match score ${match.score}%`,
+        meta: { score: match.score, matched: job.status === "MATCHED" },
+        at: new Date(),
+      });
       await job.save();
 
       if (job.status === "MATCHED") {
@@ -191,6 +230,53 @@ export async function runJobMatching({ userId, sessionId }) {
   }
 
   return { processed: jobs.length, matched };
+}
+
+/**
+ * Status a job should move to after a resume has been selected.
+ */
+export function resolvePostSelectionStatus(job) {
+  return job?.requiresApproval && !job?.approvedAt ? "AWAITING_APPROVAL" : "READY_FOR_REVIEW";
+}
+
+/**
+ * Whether a job is allowed to be queued for submission.
+ */
+export function isJobEligibleForApplication(job) {
+  return (
+    !!job &&
+    job.status === "READY_FOR_REVIEW" &&
+    !!job.selectedResumeId &&
+    (!job.requiresApproval || !!job.approvedAt)
+  );
+}
+
+/**
+ * Queue one "apply" task for the local browser agent and return the queued task.
+ */
+export async function queueApplyTask({ sessionId, job }) {
+  if (!sessionId) throw new Error("No active session to queue apply task");
+  const applyMethod =
+    job.applyMethod === "easy_apply" || job.applyMethod === "external"
+      ? job.applyMethod
+      : job.hasEasyApply
+      ? "easy_apply"
+      : "external";
+  const task = {
+    type: "apply",
+    portal: job.portal,
+    url: job.url,
+    jobId: String(job._id),
+    applyMethod,
+    createdAt: new Date(),
+  };
+  await AgentSession.findByIdAndUpdate(sessionId, { $push: { pendingTasks: task } });
+  return task;
+}
+
+function appendThought(job, step, message) {
+  if (!Array.isArray(job.thoughts)) job.thoughts = [];
+  job.thoughts.push({ step, message, at: new Date() });
 }
 
 /**
@@ -215,14 +301,37 @@ export async function runResumeSelection({ userId, sessionId }) {
     });
 
     if (result.selected) {
+      const resumeName = result.selected.originalName || result.selected.fileName || "Resume";
       job.selectedResumeId = result.selected._id;
       job.resumeSelectionMode = "auto";
       job.resumeSelectionReason = result.reason;
-      job.status = "READY_FOR_REVIEW";
+      job.status = resolvePostSelectionStatus(job);
+      appendThought(
+        job,
+        "resume_selected",
+        `Selected resume "${resumeName}" — ${
+          job.status === "AWAITING_APPROVAL" ? "waiting for your approval" : "ready to apply"
+        }`
+      );
+      job.activity.push({
+        type: "resume_selected",
+        message: `Selected resume "${resumeName}"`,
+        meta: { resumeId: String(result.selected._id), nextStatus: job.status },
+        at: new Date(),
+      });
       await job.save();
       selected += 1;
     } else {
+      const wasWaiting = job.status === "AWAITING_APPROVAL";
       job.status = "AWAITING_APPROVAL"; // Manual selection needed
+      if (!wasWaiting) {
+        appendThought(job, "resume_selection", "No enabled resume matched — waiting for manual resume selection");
+        job.activity.push({
+          type: "resume_selection",
+          message: "No enabled resume matched — manual selection needed",
+          at: new Date(),
+        });
+      }
       await job.save();
     }
   }
@@ -262,70 +371,65 @@ export async function runPortalCompatibilityCheck({ userId, sessionId }) {
  */
 export async function runApplicationSubmission({ userId, sessionId }) {
   const settings = await getOrCreateAgentSettings(userId);
-  const profile = await getCandidateProfile(userId);
-  const userProviders = await getUserProviders(userId);
+  const session = await AgentSession.findById(sessionId);
+  if (!session || session.status !== "running") {
+    return { processed: 0, submitted: 0, queued: 0, blocked: 0, queuedTasks: [] };
+  }
 
+  const perRun = settings.application.maxApplicationsPerRun || 5;
+  const perDay = settings.application.maxApplicationsPerDay || 10;
+
+  // Jobs are eligible once a resume is selected and either approval is not
+  // required or the user has approved them.
   const jobs = await AgentJob.find({
     owner: userId,
-    status: "AWAITING_APPROVAL",
-    requiresApproval: false, // Only auto-apply if approval not required
+    status: "READY_FOR_REVIEW",
+    selectedResumeId: { $exists: true, $ne: null },
+    $or: [{ requiresApproval: false }, { approvedAt: { $exists: true, $ne: null } }],
   })
     .sort({ matchScore: -1 })
-    .limit(settings.application.maxApplicationsPerRun)
-    .lean();
+    .limit(perRun);
 
-  let submitted = 0;
+  const todayStart = new Date();
+  todayStart.setHours(0, 0, 0, 0);
+  let todayCount = await AgentJob.countDocuments({
+    owner: userId,
+    status: "SUBMITTED",
+    appliedAt: { $gte: todayStart },
+  });
+
+  let queued = 0;
   let blocked = 0;
-
-  // Find the active session to queue tasks
-  const session = await AgentSession.findById(sessionId);
+  const queuedTasks = [];
 
   for (const job of jobs) {
-    // Check daily limit
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-    const todayCount = await AgentJob.countDocuments({
-      owner: userId,
-      status: "SUBMITTED",
-      appliedAt: { $gte: todayStart },
-    });
+    if (todayCount >= perDay) break;
 
-    if (todayCount >= settings.application.maxApplicationsPerDay) {
-      break;
-    }
-
-    // Queue an "apply" task for the local agent instead of creating Application directly
     try {
-      if (session) {
-        await AgentSession.findByIdAndUpdate(sessionId, {
-          $push: {
-            pendingTasks: {
-              type: "apply",
-              portal: job.portal,
-              url: job.url,
-              jobId: job._id,
-              createdAt: new Date(),
-            },
-          },
-        });
-      }
-
-      // Update job status to IN_PROGRESS
-      await AgentJob.findByIdAndUpdate(job._id, {
-        $set: { status: "IN_PROGRESS" },
+      const task = await queueApplyTask({ sessionId, job });
+      const methodLabel = task.applyMethod === "easy_apply" ? "Easy Apply" : "company website (external)";
+      appendThought(job, "queued", `Queued application via ${methodLabel}`);
+      job.activity.push({
+        type: "application_queued",
+        message: `Queued application via ${methodLabel}`,
+        meta: { applyMethod: task.applyMethod },
+        at: new Date(),
       });
-
-      submitted += 1;
+      job.status = "IN_PROGRESS";
+      await job.save();
+      queuedTasks.push(task);
+      queued += 1;
+      todayCount += 1;
     } catch (err) {
       console.error("Failed to queue apply task:", err.message);
-      await AgentJob.findByIdAndUpdate(job._id, {
-        $set: { status: "FAILED", errorMessage: err.message },
-      });
+      job.status = "FAILED";
+      job.errorMessage = err.message;
+      await job.save();
       blocked += 1;
     }
   }
 
-  return { processed: jobs.length, submitted, blocked };
+  return { processed: jobs.length, submitted: queued, queued, blocked, queuedTasks };
 }
 
 /**
@@ -351,21 +455,22 @@ export async function runOrchestratorCycle({ userId, sessionId }) {
   };
 
   try {
-    // 1. Job Discovery
+    // 1. Job Discovery — queue searches for the local agent
     if (settings.discovery.enabled) {
       results.discovery = await runJobDiscovery({ userId, sessionId, settings, profile: await getCandidateProfile(userId), userProviders: await getUserProviders(userId) });
     }
 
-    // 2. Job Matching (for already discovered jobs)
+    // 2. Job Matching (for unscored discovered jobs)
     results.matching = await runJobMatching({ userId, sessionId });
 
-    // 3. Resume Selection
+    // 3. Resume Selection (sets READY_FOR_REVIEW or AWAITING_APPROVAL)
     results.resumeSelection = await runResumeSelection({ userId, sessionId });
 
-    // 4. Portal Compatibility Check
-    results.portalCheck = await runPortalCompatibilityCheck({ userId, sessionId });
+    // Portal compatibility (login/CAPTCHA/OTP/redirect) is detected at runtime
+    // by the local browser agent. The static portal check is intentionally not
+    // run here because it would block every job before the browser even opens.
 
-    // 5. Application Submission (for approved jobs)
+    // 4. Application Submission (queue apply tasks for ready/approved jobs)
     results.application = await runApplicationSubmission({ userId, sessionId });
 
     return { success: true, results };
@@ -400,7 +505,6 @@ export async function getAgentDashboardData(userId) {
   const pendingApprovals = await AgentJob.find({
     owner: userId,
     status: "AWAITING_APPROVAL",
-    requiresApproval: true,
   })
     .sort({ matchScore: -1 })
     .limit(10)
@@ -432,12 +536,42 @@ export async function approveJob({ userId, jobId, approved, rejectionReason }) {
   if (!job) throw new Error("Job not found");
 
   if (approved) {
-    job.status = job.requiresApproval ? "READY_FOR_REVIEW" : "AWAITING_APPROVAL";
     job.approvedBy = userId;
     job.approvedAt = new Date();
+
+    if (job.selectedResumeId) {
+      const session = await AgentSession.findOne({ owner: userId, status: "running" }).sort({ createdAt: -1 });
+      if (session) {
+        const task = await queueApplyTask({ sessionId: session._id, job });
+        const methodLabel = task.applyMethod === "easy_apply" ? "Easy Apply" : "company website (external)";
+        appendThought(job, "approved", `Approved by you — application queued via ${methodLabel}`);
+        job.activity.push({
+          type: "approved",
+          message: `Approved — queued via ${methodLabel}`,
+          meta: { applyMethod: task.applyMethod },
+          at: new Date(),
+        });
+        job.status = "IN_PROGRESS";
+        await job.save();
+        return job;
+      }
+      job.status = "READY_FOR_REVIEW";
+    } else {
+      job.status = "AWAITING_APPROVAL";
+    }
+
+    appendThought(
+      job,
+      "approved",
+      job.selectedResumeId
+        ? "Approved by you — ready to apply on the next cycle"
+        : "Approved by you — select a resume to continue"
+    );
+    job.activity.push({ type: "approved", message: "Approved by user", at: new Date() });
   } else {
     job.status = "SKIPPED";
     job.rejectionReason = rejectionReason;
+    job.activity.push({ type: "rejected", message: `Rejected${rejectionReason ? `: ${rejectionReason}` : ""}`, at: new Date() });
   }
 
   await job.save();
@@ -448,14 +582,43 @@ export async function approveJob({ userId, jobId, approved, rejectionReason }) {
  * Bulk approve jobs
  */
 export async function bulkApproveJobs({ userId, jobIds }) {
-  const jobs = await AgentJob.find({ _id: { $in: jobIds }, owner: userId, status: "AWAITING_APPROVAL" });
-  const results = { approved: 0, failed: 0 };
+  const jobs = await AgentJob.find({
+    _id: { $in: jobIds },
+    owner: userId,
+    status: { $in: ["AWAITING_APPROVAL", "READY_FOR_REVIEW"] },
+  });
+  const session = await AgentSession.findOne({ owner: userId, status: "running" }).sort({ createdAt: -1 });
+  const results = { approved: 0, failed: 0, queued: 0 };
 
   for (const job of jobs) {
     try {
-      job.status = job.requiresApproval ? "READY_FOR_REVIEW" : "AWAITING_APPROVAL";
       job.approvedBy = userId;
       job.approvedAt = new Date();
+
+      if (job.selectedResumeId && session) {
+        const task = await queueApplyTask({ sessionId: session._id, job });
+        const methodLabel = task.applyMethod === "easy_apply" ? "Easy Apply" : "company website (external)";
+        appendThought(job, "approved", `Approved by you — application queued via ${methodLabel}`);
+        job.activity.push({
+          type: "approved",
+          message: `Approved — queued via ${methodLabel}`,
+          meta: { applyMethod: task.applyMethod },
+          at: new Date(),
+        });
+        job.status = "IN_PROGRESS";
+        results.queued += 1;
+      } else {
+        job.status = job.selectedResumeId ? "READY_FOR_REVIEW" : "AWAITING_APPROVAL";
+        appendThought(
+          job,
+          "approved",
+          job.selectedResumeId
+            ? "Approved by you — ready to apply on the next cycle"
+            : "Approved by you — select a resume to continue"
+        );
+        job.activity.push({ type: "approved", message: "Approved by user", at: new Date() });
+      }
+
       await job.save();
       results.approved += 1;
     } catch (err) {
@@ -500,6 +663,9 @@ export default {
   runResumeSelection,
   runPortalCompatibilityCheck,
   runApplicationSubmission,
+  queueApplyTask,
+  resolvePostSelectionStatus,
+  isJobEligibleForApplication,
   getAgentDashboardData,
   approveJob,
   bulkApproveJobs,

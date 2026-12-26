@@ -8,6 +8,7 @@ import jobDiscoveryAgent from "./services/jobDiscoveryAgent.js";
 import resumeSelectionAgent from "./services/resumeSelectionAgent.js";
 import portalCompatibilityAgent from "./services/portalCompatibilityAgent.js";
 import applicationAssistanceAgent from "./services/applicationAssistanceAgent.js";
+import { callLLM, parseJson } from "../utils/llmClient.js";
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -151,7 +152,7 @@ router.post("/session/report-capabilities", async (req, res) => {
 // POST /api/agent/session/report-application-result — Local agent reports application result
 router.post("/session/report-application-result", async (req, res) => {
   try {
-    const { jobId, status, confirmation, error } = req.body;
+    const { jobId, status, confirmation, error, thoughts, applyMethod, applyUrl } = req.body;
     if (!jobId || !status) {
       return res.status(400).json({ message: "jobId and status required" });
     }
@@ -159,64 +160,248 @@ router.post("/session/report-application-result", async (req, res) => {
     const job = await AgentJob.findOne({ _id: jobId, owner: req.userId });
     if (!job) return res.status(404).json({ message: "Job not found" });
 
+    const validStatuses = [
+      "DISCOVERED", "MATCHED", "READY_FOR_REVIEW", "AWAITING_APPROVAL",
+      "IN_PROGRESS", "SUBMITTED", "BLOCKED_RESUME_REQUIRED", "BLOCKED_VERIFICATION",
+      "MANUAL_ACTION_REQUIRED", "FAILED", "DUPLICATE", "SKIPPED",
+    ];
+    if (!validStatuses.includes(status)) {
+      return res.status(400).json({ message: `Invalid status: ${status}` });
+    }
+
+    // Persist the agent's step-by-step thinking so the UI can display it live
+    // and in the Activity Logs tab.
+    if (Array.isArray(thoughts)) {
+      for (const thought of thoughts.slice(-60)) {
+        const message = typeof thought === "string" ? thought : thought?.message;
+        if (!message || !String(message).trim()) continue;
+        const entry = {
+          step: (thought && thought.step) || "thinking",
+          message: String(message).trim().slice(0, 500),
+          at: thought?.at ? new Date(thought.at) : new Date(),
+        };
+        if (Number.isNaN(entry.at.getTime())) entry.at = new Date();
+        job.thoughts.push(entry);
+        job.activity.push({
+          type: "thinking",
+          message: `💭 ${entry.message}`,
+          meta: { step: entry.step },
+          at: entry.at,
+        });
+      }
+    }
+
+    if (applyMethod && ["easy_apply", "external", "unknown"].includes(applyMethod)) {
+      job.applyMethod = applyMethod;
+    }
+    if (applyUrl) job.externalApplyUrl = applyUrl;
+    if (Array.isArray(req.body.steps) && req.body.steps.length) {
+      job.activity.push({
+        type: "application_steps",
+        message: req.body.steps.slice(0, 30).join(" → "),
+        at: new Date(),
+      });
+    }
+
     job.status = status;
     if (confirmation) job.submissionConfirmation = confirmation;
     if (error) job.errorMessage = error;
+    if (status === "SUBMITTED") job.errorMessage = undefined;
+
+    job.activity.push({
+      type: "application_result",
+      message:
+        status === "SUBMITTED"
+          ? `Application submitted${confirmation ? `: ${confirmation}` : ""}`
+          : status === "MANUAL_ACTION_REQUIRED"
+          ? `Manual action required${error ? `: ${error}` : ""}`
+          : status === "BLOCKED_VERIFICATION"
+          ? `Blocked by portal verification${error ? `: ${error}` : ""}`
+          : `Application ${status.toLowerCase()}${error ? `: ${error}` : ""}`,
+      meta: { status, applyMethod: job.applyMethod },
+      at: new Date(),
+    });
+
     if (status === "SUBMITTED") {
       job.appliedAt = new Date();
 
-      // Create Application record in main system
-      try {
-        const Company = (await import("../../models/Company.js")).default;
-        const Application = (await import("../../models/Application.js")).default;
-        const CandidateProfile = (await import("../../models/CandidateProfile.js")).default;
+      // Create Application record in main system (only once)
+      if (!job.applicationId) {
+        try {
+          const Company = (await import("../../models/Company.js")).default;
+          const Application = (await import("../../models/Application.js")).default;
+          const CandidateProfile = (await import("../../models/CandidateProfile.js")).default;
 
-        let company = await Company.findOne({ name: job.company, owner: req.userId });
-        if (!company) {
-          company = await Company.create({ owner: req.userId, name: job.company });
+          let company = await Company.findOne({ name: job.company, owner: req.userId });
+          if (!company) {
+            company = await Company.create({ owner: req.userId, name: job.company });
+          }
+
+          const profile = await CandidateProfile.findOne({ owner: req.userId });
+          const resumeName = job.selectedResumeId && profile?.resumes
+            ? (profile.resumes.find((r) => String(r._id) === String(job.selectedResumeId))?.originalName || "")
+            : "";
+          const methodLabel = job.applyMethod === "easy_apply" ? "Easy Apply" : "company website (external apply)";
+
+          const application = await Application.create({
+            owner: req.userId,
+            company: company._id,
+            companyName: job.company,
+            jobTitle: job.title,
+            jobDescription: job.description,
+            jobUrl: job.url,
+            jobSource: job.portal.charAt(0).toUpperCase() + job.portal.slice(1),
+            location: job.location,
+            workMode: job.workMode,
+            employmentType: job.employmentType,
+            salary: job.salary,
+            experienceRequired: job.experienceRequired,
+            requiredSkills: job.requiredSkills,
+            hrName: job.hrName,
+            hrEmail: job.hrEmail,
+            hrPhone: job.hrPhone,
+            status: "APPLIED",
+            resumeUsed: resumeName,
+            jobMatchScore: job.matchScore,
+            jobMatchDetails: job.matchDetails,
+            activity: [
+              { type: "agent_application", message: `Applied via AI Agent (${methodLabel}) from ${job.portal}`, meta: { agentJobId: job._id, applyMethod: job.applyMethod }, at: new Date() },
+            ],
+          });
+
+          job.applicationId = application._id;
+        } catch (err) {
+          console.error("Failed to create Application record:", err.message);
         }
-
-        const profile = await CandidateProfile.findOne({ owner: req.userId });
-        const resumeName = job.selectedResumeId && profile?.resumes
-          ? (profile.resumes.find((r) => String(r._id) === String(job.selectedResumeId))?.originalName || "")
-          : "";
-
-        const application = await Application.create({
-          owner: req.userId,
-          company: company._id,
-          companyName: job.company,
-          jobTitle: job.title,
-          jobDescription: job.description,
-          jobUrl: job.url,
-          jobSource: job.portal.charAt(0).toUpperCase() + job.portal.slice(1),
-          location: job.location,
-          workMode: job.workMode,
-          employmentType: job.employmentType,
-          salary: job.salary,
-          experienceRequired: job.experienceRequired,
-          requiredSkills: job.requiredSkills,
-          hrName: job.hrName,
-          hrEmail: job.hrEmail,
-          hrPhone: job.hrPhone,
-          status: "APPLIED",
-          resumeUsed: resumeName,
-          jobMatchScore: job.matchScore,
-          jobMatchDetails: job.matchDetails,
-          activity: [
-            { type: "agent_application", message: `Applied via AI Agent Easy Apply from ${job.portal}`, meta: { agentJobId: job._id }, at: new Date() },
-          ],
-        });
-
-        job.applicationId = application._id;
-      } catch (err) {
-        console.error("Failed to create Application record:", err.message);
       }
     }
     await job.save();
 
-    res.json({ success: true });
+    // Update session stats (best effort)
+    if (job.session) {
+      const inc =
+        status === "SUBMITTED"
+          ? { "stats.applicationsSubmitted": 1 }
+          : ["MANUAL_ACTION_REQUIRED", "BLOCKED_VERIFICATION", "BLOCKED_RESUME_REQUIRED"].includes(status)
+          ? { "stats.applicationsBlocked": 1 }
+          : null;
+      if (inc) await AgentSession.findByIdAndUpdate(job.session, { $inc: inc }).catch(() => {});
+    }
+
+    res.json({ success: true, status: job.status });
   } catch (err) {
     res.status(500).json({ message: err.message });
+  }
+});
+
+// PATCH /api/agent/session/progress — Local agent streams live thinking/progress
+router.patch("/session/progress", async (req, res) => {
+  try {
+    const { sessionId, currentJob } = req.body;
+    if (!sessionId || !currentJob || typeof currentJob !== "object") {
+      return res.status(400).json({ message: "sessionId and currentJob required" });
+    }
+
+    const allowed = {
+      type: currentJob.type,
+      jobId: currentJob.jobId,
+      jobTitle: currentJob.jobTitle,
+      company: currentJob.company,
+      portal: currentJob.portal,
+      url: currentJob.url,
+      applyMethod: currentJob.applyMethod,
+      progress: currentJob.progress,
+      step: currentJob.step,
+      thought: currentJob.thought,
+      startedAt: currentJob.startedAt,
+      updatedAt: new Date(),
+    };
+    // Drop undefined keys so we do not erase existing values unnecessarily.
+    Object.keys(allowed).forEach((key) => allowed[key] === undefined && delete allowed[key]);
+
+    const session = await AgentSession.findOneAndUpdate(
+      { _id: sessionId, owner: req.userId },
+      { $set: { currentJob: allowed, lastHeartbeat: new Date() } },
+      { new: true }
+    );
+    if (!session) return res.status(404).json({ message: "Session not found" });
+    res.json({ success: true, currentJob: session.currentJob });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// POST /api/agent/session/answer-question — AI answer for an unknown application form question
+router.post("/session/answer-question", async (req, res) => {
+  try {
+    const { question, fieldType = "text", options = [], jobId } = req.body;
+    if (!question) return res.status(400).json({ message: "question required" });
+
+    const profile = await orchestrator.getCandidateProfile(req.userId);
+    const userProviders = await orchestrator.getUserProviders(req.userId);
+    let job = null;
+    if (jobId) {
+      job = await AgentJob.findOne({ _id: jobId, owner: req.userId })
+        .select("title company portal")
+        .lean();
+    }
+
+    const candidate = {
+      name: profile.name || "",
+      email: profile.email || "",
+      phone: profile.phone || "",
+      location: profile.location || "",
+      professionalTitle: profile.professionalTitle || "",
+      experience: profile.experience || "",
+      currentCompany: profile.currentCompany || "",
+      currentCTC: profile.currentCTC || "",
+      expectedCTC: profile.expectedCTC || "",
+      noticePeriod: profile.noticePeriod || "",
+      skills: profile.skills || [],
+      technologies: profile.technologies || [],
+      education: profile.education || "",
+      portfolio: profile.portfolio || "",
+      github: profile.github || "",
+      linkedin: profile.linkedin || "",
+      additionalInfo: profile.additionalInfo || "",
+    };
+
+    const systemPrompt =
+      "You help fill online job application forms accurately. Use ONLY the candidate's real profile data. Never invent facts, numbers, or experience. Return ONLY valid JSON.";
+    const prompt = `Application form question: "${String(question).slice(0, 500)}"
+Field type: ${fieldType}
+Options: ${Array.isArray(options) && options.length ? options.join(" | ") : "(free text)"}
+
+Job context:
+Title: ${job?.title || "Not specified"}
+Company: ${job?.company || "Not specified"}
+
+Candidate profile:
+${JSON.stringify(candidate)}
+
+Answer rules:
+- Use only facts in the candidate profile. If the profile clearly answers, give a concise answer.
+- For numeric fields answer with digits only (for example "3" or "45").
+- For yes/no or options, answer with exactly one of the provided options when possible.
+- If the profile does not contain the information, return an empty answer and confident=false. Do not guess.
+
+Return JSON: {"answer": "...", "confident": true|false}`;
+
+    const parsed = parseJson(
+      await callLLM({
+        userProviders,
+        prompt,
+        systemPrompt,
+        timeoutMs: 20000,
+      })
+    );
+
+    const answer = typeof parsed?.answer === "string" ? parsed.answer.trim() : "";
+    res.json({ answer, confident: !!parsed?.confident && !!answer });
+  } catch (err) {
+    console.error("Answer-question failed:", err.message);
+    // Never block the application flow: the local agent falls back to manual action.
+    res.json({ answer: "", confident: false });
   }
 });
 
@@ -455,7 +640,39 @@ router.post("/jobs/:id/select-resume", async (req, res) => {
     job.selectedResumeId = resume._id;
     job.resumeSelectionMode = "manual";
     job.resumeSelectionReason = "Manually selected";
-    job.status = "READY_FOR_REVIEW";
+    job.status = orchestrator.resolvePostSelectionStatus(job);
+    job.thoughts.push({
+      step: "resume_selected",
+      message: `Manually selected resume "${resume.originalName || resume.fileName || "Resume"}"`,
+      at: new Date(),
+    });
+    job.activity.push({
+      type: "resume_selected",
+      message: `Manually selected resume "${resume.originalName || resume.fileName || "Resume"}"`,
+      meta: { resumeId: String(resume._id), nextStatus: job.status },
+      at: new Date(),
+    });
+
+    // If the job can apply without approval and the agent is running, queue it now.
+    if (job.status === "READY_FOR_REVIEW") {
+      const session = await AgentSession.findOne({ owner: req.userId, status: "running" }).sort({ createdAt: -1 });
+      if (session) {
+        const task = await orchestrator.queueApplyTask({ sessionId: session._id, job });
+        const methodLabel = task.applyMethod === "easy_apply" ? "Easy Apply" : "company website (external)";
+        job.thoughts.push({
+          step: "queued",
+          message: `Queued application via ${methodLabel}`,
+          at: new Date(),
+        });
+        job.activity.push({
+          type: "application_queued",
+          message: `Queued application via ${methodLabel}`,
+          meta: { applyMethod: task.applyMethod },
+          at: new Date(),
+        });
+        job.status = "IN_PROGRESS";
+      }
+    }
     await job.save();
 
     res.json(job);

@@ -18,7 +18,7 @@ import fs from "fs";
 import path from "path";
 import os from "os";
 import { fileURLToPath } from "url";
-import { searchLinkedInJobs } from "./linkedinAutomation.js";
+import { searchLinkedInJobs, applyToLinkedInJob } from "./linkedinAutomation.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -51,6 +51,8 @@ let agentId = null;
 let status = "disconnected";
 let currentJob = null;
 let heartbeatTimer = null;
+let processingTasks = false;
+let pollAgain = false;
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Utility functions
@@ -177,6 +179,201 @@ async function closeBrowser() {
 }
 
 /**
+ * Stream live progress + thinking to the backend UI (never calls heartbeat recursively)
+ */
+async function reportProgress(jobInfo) {
+  if (!sessionId || !authToken) return;
+  currentJob = { ...(currentJob || {}), ...jobInfo };
+  try {
+    await axios.patch(
+      `${CONFIG.backendUrl}/api/agent/session/progress`,
+      { sessionId, currentJob },
+      { headers: { Authorization: `Bearer ${authToken}` }, timeout: 10000 }
+    );
+  } catch (err) {
+    // Progress updates are best-effort; never interrupt an application for them.
+  }
+}
+
+/**
+ * Ask the backend AI to answer an unknown application form question from the
+ * candidate's real profile. Returns null when the AI is not confident.
+ */
+async function askAgentQuestion({ question, fieldType, options, jobId }) {
+  try {
+    const response = await axios.post(
+      `${CONFIG.backendUrl}/api/agent/session/answer-question`,
+      { question, fieldType, options, jobId },
+      { headers: { Authorization: `Bearer ${authToken}` }, timeout: 45000 }
+    );
+    if (response.data?.confident && response.data.answer) {
+      log("info", `AI answered form question "${String(question).slice(0, 60)}" → "${response.data.answer}"`);
+      return response.data.answer;
+    }
+    return null;
+  } catch (err) {
+    log("warn", `AI question answering failed: ${err.message}`);
+    return null;
+  }
+}
+
+/**
+ * Download the selected resume from Cloudinary to a temp file for upload.
+ */
+async function downloadResumeFile(profile, selectedResumeId) {
+  if (!selectedResumeId || !profile?.resumes) return null;
+  const resume = profile.resumes.find((r) => String(r._id) === String(selectedResumeId));
+  if (!resume) return null;
+  if (resume.isDisabled) {
+    log("warn", `Selected resume "${resume.originalName || resume.fileName}" is disabled — skipping resume upload`);
+    return null;
+  }
+  if (!resume.cloudinaryUrl) return null;
+
+  const tempDir = os.tmpdir();
+  const original = resume.originalName || resume.fileName || "resume.pdf";
+  const extMatch = original.match(/\.[a-z0-9]+$/i);
+  const ext = extMatch ? extMatch[0] : ".pdf";
+  const resumePath = path.join(tempDir, `jobtrackr-resume-${Date.now()}${ext}`);
+  const response = await axios.get(resume.cloudinaryUrl, { responseType: "arraybuffer", timeout: 30000 });
+  fs.writeFileSync(resumePath, Buffer.from(response.data));
+  log("info", `Downloaded resume to ${resumePath}`);
+  return resumePath;
+}
+
+/**
+ * Execute one apply task: loads job + profile, runs the LinkedIn dispatcher
+ * (Easy Apply or external company-site apply) and reports the verified result.
+ */
+async function executeApplyTask(task) {
+  const jobId = task.jobId;
+  const startedAt = new Date().toISOString();
+  let baseInfo = {
+    type: "application",
+    jobId,
+    portal: task.portal,
+    url: task.url,
+    startedAt,
+    progress: 5,
+    step: "prepare",
+    thought: "Preparing application",
+  };
+
+  try {
+    log("info", `Executing apply task for job ${jobId} (${task.applyMethod || "auto-detect"})`);
+
+    const jobResponse = await axios.get(`${CONFIG.backendUrl}/api/agent/jobs/${jobId}`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    const job = jobResponse.data;
+
+    const profileResponse = await axios.get(`${CONFIG.backendUrl}/api/profile`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    const profile = profileResponse.data;
+
+    baseInfo = {
+      ...baseInfo,
+      jobId: job._id,
+      jobTitle: job.title,
+      company: job.company,
+      portal: job.portal,
+      url: job.url,
+      applyMethod: job.applyMethod || task.applyMethod || "unknown",
+      thought: `Preparing to apply to "${job.title}" at ${job.company || "company"}`,
+      step: "prepare",
+      progress: 5,
+    };
+    await reportProgress(baseInfo);
+
+    const resumePath = await downloadResumeFile(profile, job.selectedResumeId);
+
+    let thoughtCount = 0;
+    let progressChain = Promise.resolve();
+    const queueProgress = (step, thought) => {
+      progressChain = progressChain
+        .then(() =>
+          reportProgress({
+            ...baseInfo,
+            step: step || "working",
+            thought,
+            progress: Math.min(92, 10 + thoughtCount * 8),
+          })
+        )
+        .catch(() => {});
+    };
+
+    const result = await applyToLinkedInJob(page, job, profile, resumePath, {
+      onThought: (thought) => {
+        thoughtCount += 1;
+        queueProgress(thought.step, thought.message);
+      },
+      askQuestion: (payload) => askAgentQuestion({ ...payload, jobId: job._id }),
+    });
+    await progressChain;
+
+    const status = result.status || (result.success ? "SUBMITTED" : "FAILED");
+    const finalInfo = {
+      ...baseInfo,
+      applyMethod: result.applyMethod || baseInfo.applyMethod,
+      url: result.applyUrl || job.url,
+      step: status === "SUBMITTED" ? "submitted" : status === "MANUAL_ACTION_REQUIRED" ? "manual_action" : "finished",
+      thought:
+        status === "SUBMITTED"
+          ? `Application submitted${result.confirmation ? `: ${result.confirmation}` : ""}`
+          : result.error || "Application flow finished",
+      progress: 100,
+    };
+    await reportProgress(finalInfo);
+
+    await axios.post(
+      `${CONFIG.backendUrl}/api/agent/session/report-application-result`,
+      {
+        jobId: job._id,
+        status,
+        confirmation: status === "SUBMITTED" ? result.confirmation || "Application submitted" : null,
+        error: result.error || null,
+        thoughts: result.thoughts || [],
+        steps: result.steps || [],
+        applyMethod: result.applyMethod || job.applyMethod,
+        applyUrl: result.applyUrl || job.url,
+      },
+      { headers: { Authorization: `Bearer ${authToken}` } }
+    );
+
+    if (status === "SUBMITTED") {
+      log("info", `Application SUBMITTED for "${job.title}"`);
+    } else if (status === "MANUAL_ACTION_REQUIRED") {
+      log("warn", `Manual action required for "${job.title}": ${result.error || "complete in browser"}`);
+    } else {
+      log("error", `Application FAILED for "${job.title}": ${result.error || "unknown error"}`);
+    }
+    if (result.steps?.length) log("info", `Steps: ${result.steps.join(" → ")}`);
+  } catch (err) {
+    log("error", `Failed to apply: ${err.message}`);
+    try {
+      await reportProgress({
+        ...baseInfo,
+        step: "error",
+        thought: `Application failed: ${err.message}`,
+        progress: 100,
+      });
+      await axios.post(
+        `${CONFIG.backendUrl}/api/agent/session/report-application-result`,
+        {
+          jobId,
+          status: "FAILED",
+          error: err.message,
+        },
+        { headers: { Authorization: `Bearer ${authToken}` } }
+      );
+    } catch (e) {
+      // Ignore reporting errors
+    }
+  }
+}
+
+/**
  * Execute pending tasks from the backend
  */
 async function executePendingTasks(tasks) {
@@ -184,98 +381,59 @@ async function executePendingTasks(tasks) {
     if (task.type === "discover") {
       log("info", `Executing discovery task: ${task.portal} - ${task.keyword} in ${task.location}`);
       try {
+        const discoveryInfo = {
+          type: "discovery",
+          portal: task.portal,
+          url: task.url,
+          jobTitle: `${task.keyword}${task.location ? ` in ${task.location}` : ""}`,
+          company: "",
+          startedAt: new Date().toISOString(),
+          progress: 10,
+          step: "searching",
+          thought: `Searching ${task.portal} for "${task.keyword}"${task.location ? ` in ${task.location}` : ""} (Easy Apply + company site jobs)`,
+        };
+        await reportProgress(discoveryInfo);
+
         const jobs = await discoverJobsFromPortal(task.portal, task.keyword, task.location, task.maxResults || 20);
 
+        await reportProgress({
+          ...discoveryInfo,
+          progress: 70,
+          step: "processing",
+          thought: `Found ${jobs.length} job listing${jobs.length === 1 ? "" : "s"} on ${task.portal}; sending them for AI matching`,
+        });
+
         if (jobs.length > 0) {
-          // Report discovered jobs to backend
-          await axios.post(
+          // Report discovered jobs to backend (backend immediately runs match → resume → apply queue)
+          const reportResponse = await axios.post(
             `${CONFIG.backendUrl}/api/agent/session/report-jobs`,
             { sessionId, jobs },
-            { headers: { Authorization: `Bearer ${authToken}` } }
+            { headers: { Authorization: `Bearer ${authToken}` }, timeout: 180000 }
           );
           log("info", `Reported ${jobs.length} jobs from ${task.portal}`);
+
+          // Backend queued apply tasks into session.pendingTasks. Poll right
+          // after this task batch finishes so the apply runs exactly once.
+          const queuedTasks = reportResponse.data?.results?.autoPipeline?.application?.queuedTasks || [];
+          log("info", `Pipeline result: ${JSON.stringify(reportResponse.data?.results?.autoPipeline?.application || reportResponse.data?.results || {})}`);
+          if (queuedTasks.length > 0) {
+            log("info", `${queuedTasks.length} apply task(s) queued — will pick them up immediately`);
+            pollAgain = true;
+          }
         } else {
           log("info", `No jobs found for ${task.keyword} on ${task.portal}`);
+          await reportProgress({
+            ...discoveryInfo,
+            progress: 100,
+            step: "done",
+            thought: `No jobs found for "${task.keyword}" on ${task.portal}`,
+          });
         }
       } catch (err) {
         log("error", `Failed to execute discovery task: ${err.message}`);
       }
     } else if (task.type === "apply") {
-      log("info", `Executing apply task for job ${task.jobId}`);
-      try {
-        // Get job details from backend
-        const jobResponse = await axios.get(
-          `${CONFIG.backendUrl}/api/agent/jobs/${task.jobId}`,
-          { headers: { Authorization: `Bearer ${authToken}` } }
-        );
-        const job = jobResponse.data;
-
-        // Get candidate profile
-        const profileResponse = await axios.get(
-          `${CONFIG.backendUrl}/api/profile`,
-          { headers: { Authorization: `Bearer ${authToken}` } }
-        );
-        const profile = profileResponse.data;
-
-        // Get resume path if selected
-        let resumePath = null;
-        if (job.selectedResumeId && profile.resumes) {
-          const resume = profile.resumes.find((r) => String(r._id) === String(job.selectedResumeId));
-          if (resume && !resume.isDisabled) {
-            // Download resume to temp file
-            const fs = await import("fs");
-            const path = await import("path");
-            const os = await import("os");
-            const tempDir = os.tmpdir();
-            const resumeFileName = resume.originalName || "resume.pdf";
-            resumePath = path.join(tempDir, resumeFileName);
-            
-            // Download from Cloudinary if URL available
-            if (resume.cloudinaryUrl) {
-              const response = await axios.get(resume.cloudinaryUrl, { responseType: "arraybuffer" });
-              fs.writeFileSync(resumePath, Buffer.from(response.data));
-              log("info", `Downloaded resume to ${resumePath}`);
-            }
-          }
-        }
-
-        // Apply using Easy Apply
-        const { applyLinkedInEasyApply } = await import("./linkedinAutomation.js");
-        const result = await applyLinkedInEasyApply(page, job, profile, resumePath);
-
-        // Report result to backend
-        await axios.post(
-          `${CONFIG.backendUrl}/api/agent/session/report-application-result`,
-          {
-            jobId: task.jobId,
-            status: result.success ? "SUBMITTED" : "FAILED",
-            confirmation: result.success ? "Applied via Easy Apply" : null,
-            error: result.error,
-          },
-          { headers: { Authorization: `Bearer ${authToken}` } }
-        );
-
-        log("info", `Application ${result.success ? "submitted" : "failed"} for ${job.title}`);
-        if (result.steps.length > 0) {
-          log("info", `Steps: ${result.steps.join(" → ")}`);
-        }
-      } catch (err) {
-        log("error", `Failed to apply: ${err.message}`);
-        // Report failure
-        try {
-          await axios.post(
-            `${CONFIG.backendUrl}/api/agent/session/report-application-result`,
-            {
-              jobId: task.jobId,
-              status: "FAILED",
-              error: err.message,
-            },
-            { headers: { Authorization: `Bearer ${authToken}` } }
-          );
-        } catch (e) {
-          // Ignore
-        }
-      }
+      await executeApplyTask(task);
     } else if (task.type === "check-capabilities") {
       log("info", `Checking capabilities for job ${task.jobId}`);
       // Capability checking will be implemented here
@@ -321,7 +479,8 @@ async function startSession(authTokenParam, capabilities) {
 }
 
 async function sendHeartbeat() {
-  if (!sessionId) return;
+  if (!sessionId || processingTasks) return;
+  processingTasks = true;
 
   try {
     const response = await axios.post(
@@ -340,7 +499,7 @@ async function sendHeartbeat() {
     } else if (response.data.shouldPause) {
       status = "paused";
       log("info", "Agent paused by backend");
-    } else if (status === "paused" && !response.data.shouldPause) {
+    } else if (status === "paused" && !response.data.shouldPause && response.data.status === "running") {
       status = "running";
       log("info", "Agent resumed");
     }
@@ -356,6 +515,14 @@ async function sendHeartbeat() {
     // Try to reconnect
     if (status !== "disconnected") {
       await reconnect();
+    }
+  } finally {
+    processingTasks = false;
+    if (pollAgain) {
+      pollAgain = false;
+      setTimeout(() => {
+        sendHeartbeat().catch(() => {});
+      }, 300);
     }
   }
 }
@@ -524,7 +691,7 @@ async function startAgent() {
   log("info", "Starting agent...");
 
   // Authenticate
-  await authenticate();
+  if (!authToken) await authenticate();
   if (!authToken) {
     log("error", "Cannot start without authentication");
     return;
@@ -539,29 +706,9 @@ async function startAgent() {
     }
   }
 
-  // Update session status to running in the backend
-  if (sessionId && authToken) {
-    try {
-      await axios.patch(
-        `${CONFIG.backendUrl}/api/agent/session/status`,
-        { sessionId, status: "running" },
-        { headers: { Authorization: `Bearer ${authToken}` } }
-      );
-    } catch (err) {
-      log("warn", "Failed to update session status", { error: err.message });
-    }
-  }
-
-  // Get capabilities
-  const capabilities = await getCapabilities();
-
-  // Launch browser (if not already running)
-  if (!browser) {
-    const browserLaunched = await launchBrowser();
-    if (!browserLaunched) {
-      log("error", "Cannot start without browser");
-      return;
-    }
+  // Keep a heartbeat loop alive even when the agent was started remotely
+  if (!heartbeatTimer) {
+    heartbeatTimer = setInterval(sendHeartbeat, CONFIG.heartbeatInterval);
   }
 
   // Update session status to running in the backend
@@ -575,19 +722,31 @@ async function startAgent() {
     } catch (err) {
       log("warn", "Failed to update session status", { error: err.message });
     }
-  }
-
-  // Update session status to running (session already exists from ready state)
-  if (sessionId) {
-    await axios.patch(
-      `${CONFIG.backendUrl}/api/agent/session/${sessionId}/status`,
-      { status: "running" },
-      { headers: { Authorization: `Bearer ${authToken}` } }
-    ).catch(() => {});
   }
 
   status = "running";
   log("info", "Agent started successfully", { sessionId });
+
+  // Kick off the first orchestrator cycle (discover → match → select resume → queue apply)
+  try {
+    const cycleResponse = await axios.post(
+      `${CONFIG.backendUrl}/api/agent/run-cycle`,
+      {},
+      { headers: { Authorization: `Bearer ${authToken}` }, timeout: 120000 }
+    );
+    const result = cycleResponse.data?.results;
+    log("info", "Initial agent cycle started", {
+      discoveryTasks: result?.discovery?.tasks?.length ?? result?.discovery?.results?.discovery?.tasks?.length ?? 0,
+      queued: result?.application?.submitted ?? 0,
+    });
+  } catch (err) {
+    log("warn", "Failed to trigger initial agent cycle", { error: err.message });
+  }
+
+  // Poll for pending tasks shortly after the cycle queues them
+  setTimeout(() => {
+    sendHeartbeat().catch(() => {});
+  }, 1500);
 }
 
 async function stopAgent() {

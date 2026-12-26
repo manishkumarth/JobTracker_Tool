@@ -165,10 +165,11 @@ export default function AIAgent() {
       const interval = setInterval(() => {
         loadDashboard();
         loadJobs();
+        loadActivity();
       }, 10000);
       return () => clearInterval(interval);
     }
-  }, [dashboard?.session?.status, loadDashboard, loadJobs]);
+  }, [dashboard?.session?.status, loadDashboard, loadJobs, loadActivity]);
 
   const handleControl = async (action) => {
     setControlLoading(true);
@@ -829,6 +830,7 @@ export default function AIAgent() {
                             <th className="p-3 hidden md:table-cell">Portal</th>
                             <th className="p-3 hidden lg:table-cell">Match</th>
                             <th className="p-3 hidden lg:table-cell">Status</th>
+                            <th className="p-3 hidden xl:table-cell">Apply Via</th>
                             <th className="p-3 hidden lg:table-cell">Resume</th>
                             <th className="p-3">Actions</th>
                           </tr>
@@ -866,6 +868,17 @@ export default function AIAgent() {
                               </td>
                               <td className="p-3 hidden lg:table-cell">
                                 {getStatusBadge(job.status)}
+                              </td>
+                              <td className="p-3 hidden xl:table-cell">
+                                {job.applyMethod === "easy_apply" ? (
+                                  <span className="badge badge-success text-[10px] whitespace-nowrap">Easy Apply</span>
+                                ) : job.applyMethod === "external" ? (
+                                  <span className="badge badge-info text-[10px] whitespace-nowrap" title={job.externalApplyUrl || "Opens the company website"}>
+                                    Company site
+                                  </span>
+                                ) : (
+                                  <span className="text-muted text-xs">—</span>
+                                )}
                               </td>
                               <td className="p-3 hidden lg:table-cell">
                                 {job.selectedResumeId ? (
@@ -1116,18 +1129,42 @@ export default function AIAgent() {
                       <div className="mt-4 p-4 rounded-xl bg-tertiary/50">
                         <h4 className="font-medium text-primary mb-2">Current Task</h4>
                         <div className="space-y-2 text-sm">
-                          <div className="flex justify-between"><span className="text-muted">Type:</span> <span>{session.currentJob.type}</span></div>
-                          <div className="flex justify-between"><span className="text-muted">Portal:</span> <span>{session.currentJob.portal}</span></div>
-                          <div className="flex justify-between"><span className="text-muted">Step:</span> <span>{session.currentJob.step}</span></div>
-                          <div className="flex justify-between"><span className="text-muted">Progress:</span> <span>{session.currentJob.progress}%</span></div>
+                          <div className="flex justify-between gap-4">
+                            <span className="text-muted">Type:</span>
+                            <span className="capitalize">{session.currentJob.type}</span>
+                          </div>
+                          {session.currentJob.jobTitle && (
+                            <div className="flex justify-between gap-4">
+                              <span className="text-muted">Job:</span>
+                              <span className="text-right">
+                                {session.currentJob.jobTitle}
+                                {session.currentJob.company ? ` — ${session.currentJob.company}` : ""}
+                              </span>
+                            </div>
+                          )}
+                          <div className="flex justify-between gap-4"><span className="text-muted">Portal:</span> <span>{session.currentJob.portal}</span></div>
+                          {session.currentJob.applyMethod && session.currentJob.applyMethod !== "unknown" && (
+                            <div className="flex justify-between gap-4">
+                              <span className="text-muted">Apply method:</span>
+                              <span>{session.currentJob.applyMethod === "easy_apply" ? "Easy Apply" : "Company website"}</span>
+                            </div>
+                          )}
+                          <div className="flex justify-between gap-4"><span className="text-muted">Step:</span> <span>{session.currentJob.step}</span></div>
+                          <div className="flex justify-between gap-4"><span className="text-muted">Progress:</span> <span>{session.currentJob.progress}%</span></div>
                           <div className="w-full bg-tertiary rounded-full h-2">
                             <div
                               className="bg-brand-500 h-2 rounded-full transition-all duration-300"
                               style={{ width: `${session.currentJob.progress || 0}%` }}
                             />
                           </div>
-                          <div className="flex justify-between"><span className="text-muted">URL:</span> <span className="truncate max-w-xs">{session.currentJob.url}</span></div>
-                          <div className="flex justify-between"><span className="text-muted">Started:</span> <span>{formatInTimezone(session.currentJob.startedAt)}</span></div>
+                          {session.currentJob.thought && (
+                            <div className="mt-3 p-3 rounded-lg bg-brand-50/70 dark:bg-brand-950/30 border border-brand-100 dark:border-brand-900">
+                              <p className="text-xs text-muted mb-1">Agent is thinking</p>
+                              <p className="text-primary">💭 {session.currentJob.thought}</p>
+                            </div>
+                          )}
+                          <div className="flex justify-between gap-4"><span className="text-muted">URL:</span> <span className="truncate max-w-xs">{session.currentJob.url}</span></div>
+                          <div className="flex justify-between gap-4"><span className="text-muted">Started:</span> <span>{formatInTimezone(session.currentJob.startedAt)}</span></div>
                         </div>
                       </div>
                     )}
@@ -1181,8 +1218,8 @@ export default function AIAgent() {
                               {getStatusBadge(act.jobStatus)}
                               <span className="badge badge-info text-[10px] capitalize">{act.portal}</span>
                             </div>
-                            <p className="text-sm text-secondary">{act.message}</p>
-                            {act.meta && Object.keys(act.meta).length > 0 && (
+                            <p className={`text-sm ${act.type === "thinking" ? "text-brand-700 dark:text-brand-300" : "text-secondary"}`}>{act.message}</p>
+                            {act.meta && Object.keys(act.meta).length > 0 && act.type !== "thinking" && (
                               <p className="text-xs text-muted mt-1 font-mono">{JSON.stringify(act.meta)}</p>
                             )}
                           </div>

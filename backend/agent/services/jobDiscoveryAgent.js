@@ -26,8 +26,8 @@ function buildSearchUrls(portal, settings, profile) {
           url = `https://www.naukri.com/${encodeURIComponent(keyword)}-jobs-in-${encodeURIComponent(location)}`;
           break;
         case "linkedin":
-          // f_AL=true filters for Easy Apply jobs only
-          url = `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(keyword)}&location=${encodeURIComponent(location)}&f_AL=true`;
+          // f_AL=true is intentionally not used: we want both Easy Apply and external-apply jobs.
+          url = `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(keyword)}&location=${encodeURIComponent(location)}`;
           break;
         case "indeed":
           url = `https://www.indeed.co.in/jobs?q=${encodeURIComponent(keyword)}&l=${encodeURIComponent(location)}`;
@@ -145,6 +145,19 @@ export async function discoverJobs({ userId, session, settings, profile, userPro
 }
 
 /**
+ * Decide how a discovered job should be applied to.
+ * Easy Apply takes priority; otherwise the job uses the external company site.
+ */
+export function resolveApplyMethod(rawJob = {}) {
+  if (rawJob.applyMethod === "easy_apply" || rawJob.applyMethod === "external") {
+    return rawJob.applyMethod;
+  }
+  if (rawJob.hasEasyApply) return "easy_apply";
+  if (rawJob.hasExternalApply === false) return "unknown";
+  return "external";
+}
+
+/**
  * Process discovered jobs from local agent
  */
 export async function processDiscoveredJobs({ userId, sessionId, rawJobs, settings, profile, userProviders }) {
@@ -184,9 +197,21 @@ export async function processDiscoveredJobs({ userId, sessionId, rawJobs, settin
         hrName: rawJob.hrName,
         hrEmail: rawJob.hrEmail,
         hrPhone: rawJob.hrPhone,
+        hasEasyApply: !!rawJob.hasEasyApply,
+        hasExternalApply: rawJob.hasExternalApply !== undefined ? !!rawJob.hasExternalApply : !rawJob.hasEasyApply,
+        applyMethod: resolveApplyMethod(rawJob),
+        requiresApproval: settings.application.requiresApproval,
         status: "DISCOVERED",
         discoveredBy: "agent",
         searchQuery: rawJob.searchQuery,
+        activity: [
+          {
+            type: "discovered",
+            message: `Discovered on ${rawJob.portal} via ${rawJob.hasEasyApply ? "Easy Apply" : "external apply link"}`,
+            meta: { applyMethod: rawJob.hasEasyApply ? "easy_apply" : "external" },
+            at: new Date(),
+          },
+        ],
       });
 
       // Score the job if auto-match is enabled
@@ -202,6 +227,10 @@ export async function processDiscoveredJobs({ userId, sessionId, rawJobs, settin
             salaryMatch: match.salaryMatch,
           };
           job.status = match.score >= settings.discovery.minMatchScore ? "MATCHED" : "DISCOVERED";
+          // High-scoring jobs can auto-apply when approval is not required.
+          job.requiresApproval =
+            !!settings.application.requiresApproval &&
+            !(match.score >= settings.application.autoApplyThreshold);
         }
       }
 
@@ -226,13 +255,13 @@ export async function processDiscoveredJobs({ userId, sessionId, rawJobs, settin
  * Get jobs ready for review
  */
 export async function getJobsForReview({ userId, status = ["MATCHED", "READY_FOR_REVIEW"], limit = 20 }) {
+  // Return editable Mongoose documents: callers mutate and save() these jobs.
   return AgentJob.find({
     owner: userId,
     status: { $in: status },
   })
     .sort({ matchScore: -1, createdAt: -1 })
-    .limit(limit)
-    .lean();
+    .limit(limit);
 }
 
 export default {
@@ -240,5 +269,6 @@ export default {
   processDiscoveredJobs,
   getJobsForReview,
   buildSearchUrls,
+  resolveApplyMethod,
   scoreJobWithLLM,
 };

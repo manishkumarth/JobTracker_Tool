@@ -1,6 +1,6 @@
 /**
- * LinkedIn Job Discovery & Easy Apply Automation
- * Uses Playwright to search LinkedIn jobs and detect Easy Apply.
+ * LinkedIn Job Discovery, Easy Apply & External Apply Automation
+ * Uses Playwright to search LinkedIn jobs, detect the apply method and apply.
  */
 
 /**
@@ -13,8 +13,8 @@
  */
 export async function searchLinkedInJobs(page, keyword, location, maxResults = 20) {
   const jobs = [];
-  // f_AL=true filters for Easy Apply jobs only
-  const searchUrl = `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(keyword)}&location=${encodeURIComponent(location)}&f_TPR=r86400&f_AL=true&sortBy=DD`;
+  // No f_AL=true filter: discover BOTH Easy Apply and external "Apply on company website" jobs.
+  const searchUrl = `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(keyword)}&location=${encodeURIComponent(location)}&f_TPR=r86400&sortBy=DD`;
 
   try {
     await page.goto(searchUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
@@ -341,234 +341,986 @@ function parsePostedDate(text) {
   return null;
 }
 
+// ──────────────────────────────────────────────────────────────────────────────
+// Application automation helpers (thinking, detection, form filling)
+// ──────────────────────────────────────────────────────────────────────────────
+
+const CHALLENGE_PATTERNS = [
+  { re: /captcha verification/i, label: "CAPTCHA" },
+  { re: /solve (?:the )?captcha|complete (?:the )?captcha|enter (?:the )?(?:captcha|characters shown)/i, label: "CAPTCHA" },
+  { re: /i'?m not a robot/i, label: "CAPTCHA" },
+  { re: /verify (?:that )?you are (?:a )?human/i, label: "human verification" },
+  { re: /confirm you are human/i, label: "human verification" },
+  { re: /security check/i, label: "security check" },
+  { re: /enter (?:the )?(?:otp|one[- ]time|verification code)/i, label: "OTP verification" },
+  { re: /we(?:'ve| have) sent (?:a |an )?(?:verification code|otp|one[- ]time)/i, label: "OTP verification" },
+  { re: /verify your identity/i, label: "identity verification" },
+  { re: /two[- ]factor|\b2fa\b/i, label: "two-factor authentication" },
+  { re: /unusual (?:activity|login)/i, label: "unusual login check" },
+];
+
+const CONFIRM_PATTERNS = [
+  /your application was sent/i,
+  /application (?:was |has been )?submitted/i,
+  /application sent/i,
+  /thank(?:s| you) for applying/i,
+  /application received/i,
+  /we(?:'ve| have) received your application/i,
+  /successfully applied/i,
+  /applied successfully/i,
+  /application completed/i,
+  /your application is on its way/i,
+];
+
+function createThinker(options, thoughts) {
+  return function think(step, message) {
+    const entry = { step, message, at: new Date().toISOString() };
+    thoughts.push(entry);
+    try {
+      options?.onThought?.(entry);
+    } catch (e) {
+      // ignore callback errors
+    }
+  };
+}
+
+function makeResult(job, applyMethod) {
+  return {
+    success: false,
+    status: "FAILED",
+    confirmation: null,
+    error: null,
+    steps: [],
+    thoughts: [],
+    applyMethod: applyMethod || job?.applyMethod || "unknown",
+    applyUrl: job?.url || "",
+  };
+}
+
+async function isVisible(element) {
+  try {
+    return await element.isVisible();
+  } catch (e) {
+    return false;
+  }
+}
+
+async function firstVisible(page, selectors) {
+  for (const selector of selectors) {
+    try {
+      const loc = page.locator(selector).first();
+      if (await loc.isVisible({ timeout: 400 }).catch(() => false)) return loc;
+    } catch (e) {
+      // try next selector
+    }
+  }
+  return null;
+}
+
+async function bodyText(target) {
+  try {
+    return (await target.locator("body").innerText({ timeout: 3000 })) || "";
+  } catch (e) {
+    return "";
+  }
+}
+
+async function dismissModals(page) {
+  try {
+    await page.keyboard.press("Escape").catch(() => {});
+    await page.waitForTimeout(300);
+  } catch (e) {
+    // no modal
+  }
+  try {
+    const closeBtn = await firstVisible(page, [
+      'button[aria-label="Dismiss"]',
+      'button:has-text("Dismiss")',
+      ".modal__dismiss",
+      "button.modal__dismiss",
+      "button[data-test-modal-close-btn]",
+      'button[aria-label="Close"]',
+    ]);
+    if (closeBtn) {
+      await closeBtn.click().catch(() => {});
+      await page.waitForTimeout(400);
+    }
+  } catch (e) {
+    // no modal
+  }
+}
+
 /**
- * Apply to a LinkedIn job using Easy Apply
+ * Detect CAPTCHA / OTP / login walls / security checkpoints that must not be bypassed.
+ */
+async function detectChallenge(page) {
+  const url = page.url() || "";
+  if (/\/authwall|\/login|\/checkpoint|\/challenge/i.test(url)) {
+    return "Login or security checkpoint required";
+  }
+
+  try {
+    const otpInputs = await page.$$(
+      'input[autocomplete="one-time-code"], input[name*="otp" i], input[id*="otp" i], input[placeholder*="otp" i], input[name*="verification" i], input[id*="verification" i]'
+    );
+    for (const input of otpInputs) {
+      if (await isVisible(input)) return "Verification code / OTP required";
+    }
+  } catch (e) {
+    // ignore
+  }
+
+  try {
+    const passwordInputs = await page.$$('input[type="password"]');
+    for (const input of passwordInputs) {
+      if (await isVisible(input)) return "Login required (password form detected)";
+    }
+  } catch (e) {
+    // ignore
+  }
+
+  try {
+    // Only treat a CAPTCHA as present when its frame/element is actually visible
+    // (invisible reCAPTCHA/reCAPTCHA-v3 badges appear in many normal footers).
+    for (const frame of page.frames()) {
+      if (!/captcha|recaptcha|hcaptcha|turnstile|challenges\.cloudflare/i.test(frame.url() || "")) continue;
+      try {
+        const frameEl = await frame.frameElement();
+        if (frameEl && (await isVisible(frameEl))) return "CAPTCHA verification required";
+      } catch (e) {
+        // cross-origin frame not attached
+      }
+    }
+
+    const captchaEl = await page.$(
+      'iframe[src*="captcha" i]:visible, iframe[src*="recaptcha" i]:visible, iframe[src*="hcaptcha" i]:visible, iframe[src*="turnstile" i]:visible, .g-recaptcha:visible, #captcha:visible'
+    );
+    if (captchaEl && (await isVisible(captchaEl))) return "CAPTCHA verification required";
+  } catch (e) {
+    // ignore
+  }
+
+  const text = (await bodyText(page)).slice(0, 6000);
+  for (const { re, label } of CHALLENGE_PATTERNS) {
+    if (re.test(text)) return `${label} required`;
+  }
+  if (/sign in to (?:apply|continue)|log in to (?:apply|continue)|create an account to (?:apply|continue)/i.test(text)) {
+    return "Login required to continue";
+  }
+  return null;
+}
+
+/**
+ * Detect a genuine submission confirmation. Without this the agent must never
+ * report SUBMITTED.
+ * scope="dialog" checks LinkedIn modals/toasts only (so text in the job
+ * description cannot fake a confirmation); scope="body" checks the whole page
+ * for external company sites and confirmation URLs.
+ */
+async function detectConfirmation(target, scope = "body") {
+  const url = target.url() || "";
+  if (/thank[-_]?you|application[-_]?(?:submitted|success|complete)|applied[-_]?success/i.test(url)) {
+    return "Application submitted";
+  }
+  let text = "";
+  if (scope === "dialog") {
+    text = await target
+      .evaluate(() =>
+        Array.from(document.querySelectorAll('[role="dialog"], .artdeco-modal, [data-test-modal], .artdeco-toast-item'))
+          .map((el) => el.innerText || el.textContent || "")
+          .join("\n")
+      )
+      .catch(() => "");
+    text = text.slice(0, 4000);
+  } else {
+    text = (await bodyText(target)).slice(0, 8000);
+  }
+  for (const re of CONFIRM_PATTERNS) {
+    const match = text.match(re);
+    if (match) return match[0];
+  }
+  return null;
+}
+
+async function findEasyApplyButton(page) {
+  return firstVisible(page, [
+    'button.jobs-apply-button:has-text("Easy Apply")',
+    'button:has-text("Easy Apply")',
+    'button[aria-label*="Easy Apply" i]',
+    'a:has-text("Easy Apply")',
+  ]);
+}
+
+async function findExternalApplyControl(page) {
+  return firstVisible(page, [
+    'button:has-text("Apply on company website")',
+    'a:has-text("Apply on company website")',
+    '[aria-label*="Apply on company website" i]',
+    'button:has-text("Apply on company site")',
+    'a:has-text("Apply on company site")',
+    'button:has-text("Apply externally")',
+    'a:has-text("Apply externally")',
+    'button.jobs-apply-button:not(:has-text("Easy Apply"))',
+    'a.jobs-apply-button:not(:has-text("Easy Apply"))',
+  ]);
+}
+
+async function askAI(options, payload) {
+  if (typeof options?.askQuestion !== "function") return null;
+  try {
+    const answer = await options.askQuestion(payload);
+    if (typeof answer === "string" && answer.trim()) return answer.trim();
+  } catch (e) {
+    // fall through to manual fallback
+  }
+  return null;
+}
+
+async function describeField(element) {
+  try {
+    return await element.evaluate((node) => {
+      const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
+      const id = node.getAttribute("id");
+      let label = "";
+      if (id) {
+        try {
+          const lbl = node.ownerDocument.querySelector(`label[for="${CSS.escape(id)}"]`);
+          if (lbl) label = clean(lbl.textContent);
+        } catch (e) {
+          // ignore invalid selector
+        }
+      }
+      if (!label) {
+        const wrapping = node.closest("label");
+        if (wrapping) label = clean(wrapping.textContent);
+      }
+      if (!label) {
+        const parent = node.parentElement;
+        const parentLabel = parent?.querySelector("label, legend, .label, [class*='label']");
+        if (parentLabel && parentLabel !== node) label = clean(parentLabel.textContent);
+      }
+      if (!label) label = clean(node.getAttribute("aria-label"));
+      if (!label) label = clean(node.getAttribute("placeholder"));
+      if (!label) label = clean(node.getAttribute("name"));
+      return {
+        label: label.slice(0, 200),
+        name: node.getAttribute("name") || "",
+        id: node.getAttribute("id") || "",
+        type: (node.getAttribute("type") || "").toLowerCase(),
+        required: node.hasAttribute("required") || node.getAttribute("aria-required") === "true",
+        autocomplete: node.getAttribute("autocomplete") || "",
+      };
+    });
+  } catch (e) {
+    return { label: "", name: "", id: "", type: "", required: false, autocomplete: "" };
+  }
+}
+
+/**
+ * Map a form field to real candidate profile data. Never invents values.
+ */
+function knownFieldValue(label, name, type, profile) {
+  const text = `${label} ${name}`.toLowerCase();
+  const has = (...words) => words.some((word) => text.includes(word));
+  const fullName = (profile.name || "").trim();
+  const parts = fullName.split(/\s+/).filter(Boolean);
+  const first = parts[0] || "";
+  const last = parts.length > 1 ? parts.slice(1).join(" ") : "";
+
+  if (type === "email" || has("e-mail", "email")) return profile.email || "";
+  if (type === "tel" || has("phone", "mobile", "contact number", "whatsapp")) return profile.phone || "";
+  if (has("first name", "firstname", "given name", "fname")) return first;
+  if (has("last name", "lastname", "surname", "family name", "lname")) return last;
+  if (has("full name", "candidate name", "legal name") || (label.toLowerCase() === "name" && !has("company", "user", "middle"))) {
+    return fullName;
+  }
+  if (has("current company", "present company", "current employer", "company name", "organization", "organisation") && !has("cover letter")) {
+    return profile.currentCompany || "";
+  }
+  if (has("current ctc", "current salary", "present salary", "current compensation")) return profile.currentCTC || "";
+  if (has("expected ctc", "expected salary", "expected compensation", "salary expectation")) return profile.expectedCTC || "";
+  if (has("notice period", "notice")) return profile.noticePeriod || "";
+  if (has("linkedin")) return profile.linkedin || "";
+  if (has("github")) return profile.github || "";
+  if (has("portfolio", "website", "personal site")) return profile.portfolio || "";
+  if (has("total experience", "years of experience", "work experience", "experience") && !has("company")) {
+    return profile.experience || "";
+  }
+  if (has("location", "city", "current address")) return profile.location || "";
+  if (has("education", "qualification", "degree", "university", "college")) return profile.education || "";
+  return "";
+}
+
+/**
+ * Fill text inputs, textareas, resume upload, selects, radios and consents.
+ * Unknown fields are answered through the backend AI endpoint (askQuestion).
+ * If nothing is known, fields are left blank and the flow falls back to manual.
+ */
+async function fillFormFields(target, profile, resumePath, result, options, think, scope) {
+  const record = (message, stepName = "fill") => {
+    result.steps.push(message);
+    think(stepName, message);
+  };
+  const askState = options.__askState || (options.__askState = { count: 0 });
+  const maxAiQuestions = 12;
+  const aiAnswer = async (payload) => {
+    if (askState.count >= maxAiQuestions) return null;
+    askState.count += 1;
+    return askAI(options, payload);
+  };
+
+  // 1) Resume upload
+  if (resumePath) {
+    try {
+      const fileInputs = await target.$$('input[type="file"]');
+      let uploaded = false;
+      for (const input of fileInputs) {
+        try {
+          await input.setInputFiles(resumePath);
+          uploaded = true;
+          await target.waitForTimeout(800);
+        } catch (e) {
+          // skip this input
+        }
+      }
+      if (uploaded) record("Uploaded the selected resume file");
+    } catch (e) {
+      // no file inputs
+    }
+  }
+
+  // 2) Text inputs & textareas
+  let fields = [];
+  try {
+    fields = await target.$$(
+      'input:not([type="hidden"]):not([type="file"]):not([type="submit"]):not([type="button"]):not([type="radio"]):not([type="checkbox"]):not([type="password"]), textarea'
+    );
+  } catch (e) {
+    // ignore
+  }
+
+  for (const field of fields) {
+    try {
+      if (!(await isVisible(field))) continue;
+      if (await field.isDisabled().catch(() => false)) continue;
+      if ((await field.getAttribute("readonly")) !== null) continue;
+
+      const info = await describeField(field);
+      const currentValue = await field.inputValue().catch(() => "");
+      if (currentValue && currentValue.trim()) continue;
+
+      const tagName = await field.evaluate((node) => node.tagName).catch(() => "INPUT");
+      const isTextarea = tagName === "TEXTAREA";
+      const lower = `${info.label} ${info.name}`.toLowerCase();
+      let value = isTextarea ? "" : knownFieldValue(info.label, info.name, info.type, profile);
+
+      if (!value && isTextarea && /cover letter|additional information|message|summary/.test(lower)) {
+        value = profile.additionalInfo || "";
+      }
+
+      if (!value) {
+        const isCoverLetter = /cover letter|why (?:do you|are you|should)|motivation|additional info|message/.test(lower);
+        if (isCoverLetter || info.required || info.label || info.name) {
+          const answer = await aiAnswer({
+            question: info.label || info.name || "Application question",
+            fieldType: isTextarea ? "textarea" : info.type === "number" ? "number" : "text",
+            options: [],
+          });
+          if (answer) {
+            value = answer;
+            record(`AI answered "${info.label || info.name || "question"}" → "${answer}"`, "reasoning");
+          }
+        }
+      }
+
+      if (value) {
+        if (info.type === "number") {
+          value = String(value).replace(/[^\d.]/g, "");
+          if (!value) continue;
+        }
+        await field.fill(String(value));
+        record(`Filled "${info.label || info.name || "field"}"`);
+      }
+    } catch (e) {
+      // skip problematic field
+    }
+  }
+
+  // 3) Select dropdowns
+  let selects = [];
+  try {
+    selects = await target.$$("select");
+  } catch (e) {
+    // ignore
+  }
+
+  for (const select of selects) {
+    try {
+      if (!(await isVisible(select))) continue;
+      if (await select.isDisabled().catch(() => false)) continue;
+
+      const info = await describeField(select);
+      const currentValue = await select.inputValue().catch(() => "");
+      const selectedText = await select
+        .evaluate((el) => el.options[el.selectedIndex]?.textContent?.trim() || "")
+        .catch(() => "");
+      const isPlaceholder = /^(select|choose|please select|--|none)/i.test(selectedText);
+      if (currentValue && !isPlaceholder) continue;
+
+      const optionList = await select.$$eval("option", (opts) =>
+        opts.map((o) => ({ value: o.value, text: (o.textContent || "").trim() }))
+      );
+      const usable = optionList.filter((o) => o.text && !/^(select|choose|please select|--|none)/i.test(o.text));
+      if (!usable.length) continue;
+
+      const labelText = `${info.label} ${info.name}`.toLowerCase();
+      let choice = null;
+
+      if (/experience|years/.test(labelText)) {
+        const expYears = parseInt(profile.experience, 10) || 0;
+        choice = usable.reduce((best, opt) => {
+          const optYears = parseInt(opt.text, 10) || 0;
+          return Math.abs(optYears - expYears) < Math.abs((parseInt(best.text, 10) || 0) - expYears) ? opt : best;
+        }, usable[0]);
+      } else if (/notice/.test(labelText)) {
+        const noticeDays = parseInt(profile.noticePeriod, 10) || 30;
+        choice = usable.reduce((best, opt) => {
+          const optDays = parseInt(opt.text, 10) || 0;
+          return Math.abs(optDays - noticeDays) < Math.abs((parseInt(best.text, 10) || 0) - noticeDays) ? opt : best;
+        }, usable[0]);
+      } else {
+        const answer = await aiAnswer({
+          question: info.label || info.name || "Select an option",
+          fieldType: "select",
+          options: usable.map((o) => o.text),
+        });
+        if (answer) {
+          const lowerAnswer = answer.toLowerCase();
+          choice = usable.find((o) => {
+            const t = o.text.toLowerCase();
+            return t === lowerAnswer || t.includes(lowerAnswer) || lowerAnswer.includes(t);
+          });
+        }
+        if (!choice && scope === "easy") {
+          choice = usable.find((o) => /^yes$/i.test(o.text)) || usable[0];
+        }
+      }
+
+      if (choice) {
+        await select.selectOption(choice.value);
+        record(`Selected "${choice.text}" for "${info.label || info.name || "dropdown"}"`);
+      }
+    } catch (e) {
+      // skip problematic select
+    }
+  }
+
+  // 4) Radio groups
+  try {
+    const groups = await target.$$eval('input[type="radio"]', (radios) => {
+      const map = {};
+      for (const radio of radios) {
+        const name = radio.name || radio.id;
+        if (!name) continue;
+        if (!map[name]) map[name] = { name, hasChecked: false, options: [] };
+        if (radio.checked) map[name].hasChecked = true;
+        const labelEl = radio.id
+          ? radio.ownerDocument.querySelector(`label[for="${CSS.escape(radio.id)}"]`)
+          : null;
+        const wrapping = radio.closest("label");
+        const text = (labelEl?.textContent || wrapping?.textContent || radio.value || "")
+          .replace(/\s+/g, " ")
+          .trim();
+        map[name].options.push({ value: radio.value, text: text.slice(0, 120), id: radio.id });
+      }
+      return Object.values(map).filter((group) => !group.hasChecked && group.options.length);
+    });
+
+    for (const group of groups) {
+      let chosen = null;
+      if (scope === "easy") {
+        chosen = group.options.find((o) => /^yes$/i.test(o.text) || o.value.toLowerCase() === "yes" || o.value === "true");
+      }
+      if (!chosen) {
+        const answer = await aiAnswer({
+          question: `Choose one: ${group.options.map((o) => o.text).join(" / ")}`,
+          fieldType: "radio",
+          options: group.options.map((o) => o.text),
+        });
+        if (answer) {
+          const lowerAnswer = answer.toLowerCase();
+          chosen = group.options.find(
+            (o) =>
+              o.text.toLowerCase() === lowerAnswer ||
+              o.text.toLowerCase().includes(lowerAnswer) ||
+              lowerAnswer.includes(o.text.toLowerCase()) ||
+              o.value.toLowerCase() === lowerAnswer
+          );
+        }
+      }
+      if (!chosen && scope === "easy") chosen = group.options[0];
+
+      if (chosen) {
+        await target.evaluate(
+          ({ name, value }) => {
+            const el = Array.from(document.querySelectorAll('input[type="radio"]')).find(
+              (r) => (r.name === name || r.id === name) && r.value === value
+            );
+            if (el) el.click();
+          },
+          { name: group.name, value: chosen.value }
+        );
+        record(`Selected "${chosen.text || chosen.value}" for "${group.name}"`);
+      }
+    }
+  } catch (e) {
+    // skip radios
+  }
+
+  // 5) Required consent checkboxes only (never pre-check optional marketing boxes)
+  try {
+    const boxes = await target.$$('input[type="checkbox"]');
+    for (const box of boxes) {
+      try {
+        if (!(await isVisible(box))) continue;
+        if (await box.isChecked().catch(() => false)) continue;
+        const info = await box.evaluate((node) => ({
+          required: node.hasAttribute("required") || node.getAttribute("aria-required") === "true",
+          label: (node.closest("label")?.textContent || node.getAttribute("aria-label") || "").trim().slice(0, 150),
+        }));
+        if (!info.required) continue;
+        await box.check({ force: true }).catch(async () => {
+          await box.click({ force: true }).catch(() => {});
+        });
+        record(`Checked required consent "${info.label || "checkbox"}"`);
+      } catch (e) {
+        // skip checkbox
+      }
+    }
+  } catch (e) {
+    // skip checkboxes
+  }
+}
+
+/**
+ * Apply to a LinkedIn job using Easy Apply.
  * @param {import('playwright').Page} page - Playwright page
  * @param {Object} job - Job object
  * @param {Object} profile - Candidate profile
  * @param {string} resumePath - Path to resume file
+ * @param {Object} [options] - { onThought, askQuestion, skipNavigation, _think }
  * @returns {Promise<Object>} Application result
  */
-export async function applyLinkedInEasyApply(page, job, profile, resumePath) {
-  const result = { success: false, steps: [], error: null };
+export async function applyLinkedInEasyApply(page, job, profile, resumePath, options = {}) {
+  const thoughts = [];
+  const result = makeResult(job, "easy_apply");
+  const think = options._think || createThinker(options, thoughts);
+  if (!options._think) result.thoughts = thoughts;
 
   try {
-    // Navigate to job page
-    await page.goto(job.url, { waitUntil: "domcontentloaded", timeout: 30000 });
-    await page.waitForTimeout(2000);
+    if (!options.skipNavigation) {
+      think("open_job", `Opening LinkedIn job: ${job.title || job.url}${job.company ? ` at ${job.company}` : ""}`);
+      await page.goto(job.url, { waitUntil: "domcontentloaded", timeout: 30000 });
+      await page.waitForTimeout(2500);
+      await dismissModals(page);
+    }
 
-    // Click Easy Apply button
-    const easyApplyBtn = await page.$('button:has-text("Easy Apply"), button[aria-label*="Easy Apply"]');
-    if (!easyApplyBtn) {
-      result.error = "Easy Apply button not found";
+    let challenge = await detectChallenge(page);
+    if (challenge) {
+      result.status = "MANUAL_ACTION_REQUIRED";
+      result.error = challenge;
+      think("verification", `Paused: ${challenge}. Browser left open for you to complete it.`);
       return result;
     }
 
+    const easyApplyBtn = await findEasyApplyButton(page);
+    if (!easyApplyBtn) {
+      result.status = "FAILED";
+      result.error = "Easy Apply button not found";
+      think("inspect", "No Easy Apply button found on this job page.");
+      return result;
+    }
+
+    think("start", "Found Easy Apply button — opening the application form");
     await easyApplyBtn.click();
     await page.waitForTimeout(2000);
     result.steps.push("Clicked Easy Apply");
 
-    // Handle multi-step form
+    const sharedOptions = { ...options, __askState: { count: 0 } };
     let stepCount = 0;
-    const maxSteps = 10;
+    const maxSteps = 12;
 
     while (stepCount < maxSteps) {
-      stepCount++;
-      await page.waitForTimeout(1000);
+      stepCount += 1;
+      await page.waitForTimeout(1200);
 
-      // Check if we're done (success message)
-      const successMsg = await page.$('text=Your application was sent, text=Application submitted, text=Application sent');
-      if (successMsg) {
+      let confirmation = await detectConfirmation(page, "dialog");
+      if (confirmation) {
         result.success = true;
-        result.steps.push("Application submitted successfully");
-        break;
+        result.status = "SUBMITTED";
+        result.confirmation = confirmation;
+        result.error = null;
+        think("submitted", `Application submitted successfully (${confirmation})`);
+        return result;
       }
 
-      // Fill form fields on current step
-      await fillLinkedInFormStep(page, profile, resumePath, result);
+      challenge = await detectChallenge(page);
+      if (challenge) {
+        result.status = "MANUAL_ACTION_REQUIRED";
+        result.error = challenge;
+        think("verification", `Paused: ${challenge}. Browser left open for you to complete it.`);
+        return result;
+      }
 
-      // Click Next or Review or Submit
-      const nextBtn = await page.$('button:has-text("Next"), button:has-text("Review"), button[aria-label="Continue to next step"]');
-      const submitBtn = await page.$('button:has-text("Submit application"), button:has-text("Submit")');
-      const reviewBtn = await page.$('button:has-text("Review")');
+      think("fill", `Filling Easy Apply form fields (step ${stepCount})`);
+      await fillFormFields(page, profile, resumePath, result, sharedOptions, think, "easy");
+      await page.waitForTimeout(500);
 
-      if (submitBtn && (await submitBtn.isVisible())) {
-        await submitBtn.click();
+      const submitBtn = await firstVisible(page, [
+        'button:has-text("Submit application")',
+        'button[aria-label*="Submit application" i]',
+        'button:has-text("Submit")',
+      ]);
+      const nextBtn = await firstVisible(page, [
+        'button:has-text("Review")',
+        'button[aria-label*="Review" i]',
+        'button:has-text("Next")',
+        'button[aria-label*="Continue to next step" i]',
+        'button:has-text("Continue")',
+      ]);
+
+      if (submitBtn) {
+        think("submit", "Clicking Submit application");
+        await submitBtn.click().catch(async () => {
+          await submitBtn.click({ force: true }).catch(() => {});
+        });
         result.steps.push("Clicked Submit");
         await page.waitForTimeout(3000);
 
-        // Check for success
-        const success = await page.$('text=Your application was sent, text=Application submitted, text=Application sent');
-        if (success) {
+        confirmation = await detectConfirmation(page, "dialog");
+        if (confirmation) {
           result.success = true;
-          result.steps.push("Application submitted successfully");
+          result.status = "SUBMITTED";
+          result.confirmation = confirmation;
+          result.error = null;
+          think("submitted", `Application submitted successfully (${confirmation})`);
+          return result;
         }
-        break;
-      } else if (reviewBtn && (await reviewBtn.isVisible())) {
-        await reviewBtn.click();
-        result.steps.push("Clicked Review");
-      } else if (nextBtn && (await nextBtn.isVisible())) {
-        await nextBtn.click();
-        result.steps.push("Clicked Next");
-      } else {
-        // No more buttons - might be stuck
-        result.error = "No Next/Submit/Review button found";
-        break;
+
+        challenge = await detectChallenge(page);
+        if (challenge) {
+          result.status = "MANUAL_ACTION_REQUIRED";
+          result.error = challenge;
+          think("verification", `Paused after submit: ${challenge}.`);
+          return result;
+        }
+
+        result.status = "MANUAL_ACTION_REQUIRED";
+        result.error = "Clicked Submit but no confirmation was detected. Please verify the application in the open browser.";
+        think("manual", result.error);
+        return result;
       }
+
+      if (nextBtn) {
+        const label = (await nextBtn.innerText().catch(() => "Next")).trim() || "Next";
+        think("next", `Clicking "${label}" to continue`);
+        await nextBtn.click().catch(async () => {
+          await nextBtn.click({ force: true }).catch(() => {});
+        });
+        result.steps.push(`Clicked ${label}`);
+        await page.waitForTimeout(1500);
+
+        const pageText = (await bodyText(page)).slice(0, 4000);
+        if (
+          stepCount >= 3 &&
+          /please enter a valid answer|enter a valid answer|this field is required|is a required field/i.test(pageText)
+        ) {
+          result.status = "MANUAL_ACTION_REQUIRED";
+          result.error =
+            "The form has required fields that could not be answered automatically. Please complete them in the open browser.";
+          think("manual", result.error);
+          return result;
+        }
+        continue;
+      }
+
+      result.status = "MANUAL_ACTION_REQUIRED";
+      result.error = "No Next/Review/Submit button found. Please complete the application in the open browser.";
+      think("manual", result.error);
+      return result;
     }
 
-    if (!result.success && !result.error) {
-      result.error = "Max steps reached without submission";
-    }
+    result.status = "MANUAL_ACTION_REQUIRED";
+    result.error = "Reached maximum form steps without a confirmed submission. Please finish in the open browser.";
+    think("manual", result.error);
+    return result;
   } catch (err) {
     result.error = err.message;
-    console.error("[LinkedIn] Easy Apply error:", err.message);
+    result.status = "FAILED";
+    think("error", `Easy Apply automation failed: ${err.message}`);
+    return result;
   }
-
-  return result;
 }
 
 /**
- * Fill form fields on a LinkedIn Easy Apply step
+ * Apply to an external "Apply on company website" job.
+ * Opens the company site (same tab or popup), auto-fills what it can, asks the
+ * backend AI for unknown fields, and only reports SUBMITTED when a confirmation
+ * is detected. Otherwise the tab is left open and MANUAL_ACTION_REQUIRED is returned.
  */
-async function fillLinkedInFormStep(page, profile, resumePath, result) {
-  // Upload resume
-  const fileInput = await page.$('input[type="file"]');
-  if (fileInput && resumePath) {
-    try {
-      await fileInput.setInputFiles(resumePath);
-      result.steps.push("Uploaded resume");
-      await page.waitForTimeout(1000);
-    } catch (err) {
-      result.steps.push(`Resume upload failed: ${err.message}`);
+export async function applyLinkedInExternalApply(page, job, profile, resumePath, options = {}) {
+  const thoughts = [];
+  const result = makeResult(job, "external");
+  result.applyUrl = job.url || "";
+  const think = options._think || createThinker(options, thoughts);
+  if (!options._think) result.thoughts = thoughts;
+
+  try {
+    if (!options.skipNavigation) {
+      think("open_job", `Opening LinkedIn job: ${job.title || job.url}${job.company ? ` at ${job.company}` : ""}`);
+      await page.goto(job.url, { waitUntil: "domcontentloaded", timeout: 30000 });
+      await page.waitForTimeout(2500);
+      await dismissModals(page);
     }
-  }
 
-  // Fill text inputs
-  const textInputs = await page.$$('input[type="text"], input[type="tel"], input[type="email"], input[type="number"]');
-  for (const input of textInputs) {
-    try {
-      const label = await input.evaluate((el) => {
-        const labelEl = el.labels?.[0] || el.closest("label") || el.parentElement?.querySelector("label, span");
-        return labelEl?.textContent?.trim() || el.placeholder || el.name || "";
-      });
+    let challenge = await detectChallenge(page);
+    if (challenge) {
+      result.status = "MANUAL_ACTION_REQUIRED";
+      result.error = challenge;
+      think("verification", `Paused: ${challenge}. Browser left open for you to complete it.`);
+      return result;
+    }
 
-      const currentValue = await input.inputValue();
-      if (currentValue) continue; // Already filled
+    const externalControl = await findExternalApplyControl(page);
+    if (!externalControl) {
+      result.status = "MANUAL_ACTION_REQUIRED";
+      result.error = "Apply button not found on the job page. Browser left open for manual action.";
+      think("manual", result.error);
+      return result;
+    }
 
-      let value = "";
-      const lowerLabel = label.toLowerCase();
+    think("external", "Clicking 'Apply on company website' — opening the company's application page");
+    const context = page.context();
+    let target = page;
+    const popupPromise = context.waitForEvent("page", { timeout: 12000 }).catch(() => null);
+    await externalControl.click().catch(async () => {
+      await externalControl.click({ force: true }).catch(() => {});
+    });
+    const popup = await popupPromise;
+    await page.waitForTimeout(1000);
+    if (popup) target = popup;
+    await target.waitForLoadState("domcontentloaded", { timeout: 20000 }).catch(() => {});
+    await target.waitForTimeout(2500);
+    result.applyUrl = target.url() || result.applyUrl;
+    result.steps.push("Opened company application page");
+    think("external_opened", `Company application page loaded: ${result.applyUrl}`);
 
-      if (lowerLabel.includes("phone") || lowerLabel.includes("mobile")) {
-        value = profile.phone || "";
-      } else if (lowerLabel.includes("email")) {
-        value = profile.email || "";
-      } else if (lowerLabel.includes("city") || lowerLabel.includes("location")) {
-        value = profile.location || "";
-      } else if (lowerLabel.includes("experience") || lowerLabel.includes("years")) {
-        value = profile.experience || "";
-      } else if (lowerLabel.includes("current") && lowerLabel.includes("ctc")) {
-        value = profile.currentCTC || "";
-      } else if (lowerLabel.includes("expected") && lowerLabel.includes("ctc")) {
-        value = profile.expectedCTC || "";
-      } else if (lowerLabel.includes("notice")) {
-        value = profile.noticePeriod || "";
-      } else if (lowerLabel.includes("first name")) {
-        value = (profile.name || "").split(" ")[0] || "";
-      } else if (lowerLabel.includes("last name")) {
-        const parts = (profile.name || "").split(" ");
-        value = parts.length > 1 ? parts.slice(1).join(" ") : "";
+    const sharedOptions = { ...options, __askState: { count: 0 } };
+    let stepCount = 0;
+    const maxSteps = 8;
+
+    while (stepCount < maxSteps) {
+      stepCount += 1;
+
+      if (target.isClosed()) {
+        result.status = "MANUAL_ACTION_REQUIRED";
+        result.error = "The application tab closed before confirmation could be verified. Please check the company site.";
+        think("manual", result.error);
+        return result;
+      }
+      await target.waitForTimeout(1200);
+
+      let confirmation = await detectConfirmation(target);
+      if (confirmation) {
+        result.success = true;
+        result.status = "SUBMITTED";
+        result.confirmation = confirmation;
+        result.error = null;
+        think("submitted", `Application submitted successfully (${confirmation})`);
+        return result;
       }
 
-      if (value) {
-        await input.fill(value);
-        result.steps.push(`Filled "${label}" with "${value}"`);
+      challenge = await detectChallenge(target);
+      if (challenge) {
+        result.status = "MANUAL_ACTION_REQUIRED";
+        result.error = challenge;
+        think("verification", `Paused: ${challenge}. Complete it in the open browser tab.`);
+        return result;
       }
-    } catch (err) {
-      // Skip problematic fields
+
+      think("fill", `Auto-filling the company application form (step ${stepCount})`);
+      await fillFormFields(target, profile, resumePath, result, sharedOptions, think, "external");
+      await target.waitForTimeout(600);
+
+      const submitBtn = await firstVisible(target, [
+        'button[type="submit"]',
+        'input[type="submit"]',
+        'button:has-text("Submit application")',
+        'button:has-text("Submit Application")',
+        'button:has-text("Send application")',
+        'button:has-text("Send Application")',
+        'button:has-text("Submit")',
+      ]);
+      const nextBtn = await firstVisible(target, [
+        'button:has-text("Next")',
+        'button:has-text("Continue")',
+        'button:has-text("Review")',
+        'button:has-text("Save and continue")',
+      ]);
+      const startBtn = await firstVisible(target, [
+        'button:has-text("Apply now")',
+        'button:has-text("Apply Now")',
+        'button:has-text("Start application")',
+        'button:has-text("Apply")',
+        'a:has-text("Apply now")',
+        'a:has-text("Apply Now")',
+      ]);
+
+      if (submitBtn) {
+        think("submit", "Clicking Submit on the company site");
+        await submitBtn.click().catch(async () => {
+          await submitBtn.click({ force: true }).catch(() => {});
+        });
+        result.steps.push("Clicked Submit on company site");
+        await target.waitForTimeout(3500);
+
+        confirmation = await detectConfirmation(target);
+        if (confirmation) {
+          result.success = true;
+          result.status = "SUBMITTED";
+          result.confirmation = confirmation;
+          result.error = null;
+          think("submitted", `Application submitted successfully (${confirmation})`);
+          return result;
+        }
+
+        challenge = await detectChallenge(target);
+        if (challenge) {
+          result.status = "MANUAL_ACTION_REQUIRED";
+          result.error = challenge;
+          think("verification", `Paused after submit: ${challenge}.`);
+          return result;
+        }
+
+        result.status = "MANUAL_ACTION_REQUIRED";
+        result.error =
+          "Submit was clicked but no confirmation was detected. Please verify or finish the application in the open browser tab.";
+        think("manual", result.error);
+        return result;
+      }
+
+      if (nextBtn) {
+        const label = (await nextBtn.innerText().catch(() => "Next")).trim() || "Next";
+        think("next", `Clicking "${label}" to continue on the company site`);
+        await nextBtn.click().catch(async () => {
+          await nextBtn.click({ force: true }).catch(() => {});
+        });
+        result.steps.push(`Clicked ${label}`);
+        await target.waitForTimeout(1800);
+        continue;
+      }
+
+      if (startBtn) {
+        think("next", "Clicking the company site's Apply/Start button");
+        await startBtn.click().catch(async () => {
+          await startBtn.click({ force: true }).catch(() => {});
+        });
+        await target.waitForTimeout(2500);
+        continue;
+      }
+
+      result.status = "MANUAL_ACTION_REQUIRED";
+      result.error = "Could not find a submit button on the company application page. Please complete it in the open browser tab.";
+      think("manual", result.error);
+      return result;
     }
+
+    result.status = "MANUAL_ACTION_REQUIRED";
+    result.error = "Reached maximum form steps on the company site. Please finish the application in the open browser tab.";
+    think("manual", result.error);
+    return result;
+  } catch (err) {
+    result.error = err.message;
+    result.status = "FAILED";
+    think("error", `External apply automation failed: ${err.message}`);
+    return result;
   }
+}
 
-  // Handle select dropdowns
-  const selects = await page.$$("select");
-  for (const select of selects) {
-    try {
-      const label = await select.evaluate((el) => {
-        const labelEl = el.labels?.[0] || el.closest("label") || el.parentElement?.querySelector("label, span");
-        return labelEl?.textContent?.trim() || el.name || "";
+/**
+ * Dispatcher: opens a LinkedIn job, detects Easy Apply vs external apply,
+ * runs the correct flow, and streams thinking/progress through callbacks.
+ */
+export async function applyToLinkedInJob(page, job, profile, resumePath, options = {}) {
+  const thoughts = [];
+  const think = createThinker(options, thoughts);
+
+  try {
+    think("plan", `Starting application for "${job.title}" at ${job.company || "company"} (${job.portal || "linkedin"})`);
+    await page.goto(job.url, { waitUntil: "domcontentloaded", timeout: 30000 });
+    await page.waitForTimeout(2500);
+    await dismissModals(page);
+
+    const challenge = await detectChallenge(page);
+    if (challenge) {
+      think("verification", `Paused: ${challenge}. Browser left open for you to complete it.`);
+      return {
+        success: false,
+        status: "MANUAL_ACTION_REQUIRED",
+        confirmation: null,
+        error: challenge,
+        steps: [],
+        thoughts,
+        applyMethod: job.applyMethod || "unknown",
+        applyUrl: page.url() || job.url,
+      };
+    }
+
+    const easyBtn = await findEasyApplyButton(page);
+    let result;
+
+    if (easyBtn) {
+      think("decide", "Easy Apply button detected — using LinkedIn Easy Apply flow");
+      result = await applyLinkedInEasyApply(page, job, profile, resumePath, {
+        ...options,
+        skipNavigation: true,
+        _think: think,
       });
-
-      const options = await select.$$eval("option", (opts) => opts.map((o) => ({ value: o.value, text: o.text })));
-      if (options.length <= 1) continue;
-
-      const lowerLabel = label.toLowerCase();
-      let targetValue = "";
-
-      if (lowerLabel.includes("experience")) {
-        // Select closest experience option
-        const expYears = parseInt(profile.experience) || 0;
-        const closest = options.reduce((best, opt) => {
-          const optYears = parseInt(opt.text) || 0;
-          if (Math.abs(optYears - expYears) < Math.abs((parseInt(best.text) || 0) - expYears)) {
-            return opt;
-          }
-          return best;
-        }, options[1]);
-        targetValue = closest.value;
-      } else if (lowerLabel.includes("notice")) {
-        // Select closest notice period
-        const noticeDays = parseInt(profile.noticePeriod) || 30;
-        const closest = options.reduce((best, opt) => {
-          const optDays = parseInt(opt.text) || 0;
-          if (Math.abs(optDays - noticeDays) < Math.abs((parseInt(best.text) || 0) - noticeDays)) {
-            return opt;
-          }
-          return best;
-        }, options[1]);
-        targetValue = closest.value;
+    } else {
+      const externalControl = await findExternalApplyControl(page);
+      if (externalControl) {
+        think("decide", "No Easy Apply — external 'Apply on company website' job detected; applying on the company site");
       } else {
-        // Default to first non-empty option
-        targetValue = options.find((o) => o.value && o.value !== "")?.value || options[1]?.value;
+        think("decide", "Neither Easy Apply nor an external Apply button was found — trying external flow with manual fallback");
       }
-
-      if (targetValue) {
-        await select.selectOption(targetValue);
-        result.steps.push(`Selected "${label}" → "${targetValue}"`);
-      }
-    } catch (err) {
-      // Skip problematic selects
+      result = await applyLinkedInExternalApply(page, job, profile, resumePath, {
+        ...options,
+        skipNavigation: true,
+        _think: think,
+      });
     }
-  }
 
-  // Handle radio buttons
-  const radioGroups = await page.$$eval('input[type="radio"]', (radios) => {
-    const groups = {};
-    for (const radio of radios) {
-      const name = radio.name;
-      if (!groups[name]) groups[name] = [];
-      groups[name].push({ value: radio.value, id: radio.id, checked: radio.checked });
-    }
-    return Object.entries(groups).map(([name, options]) => ({ name, options }));
-  });
-
-  for (const group of radioGroups) {
-    const checked = group.options.find((o) => o.checked);
-    if (checked) continue; // Already selected
-
-    // Select "Yes" for most questions (default)
-    const yesOption = group.options.find((o) => o.value.toLowerCase().includes("yes") || o.value === "true");
-    if (yesOption) {
-      const radio = await page.$(`input[type="radio"][name="${group.name}"][value="${yesOption.value}"]`);
-      if (radio) {
-        await radio.check();
-        result.steps.push(`Selected "Yes" for ${group.name}`);
-      }
-    }
+    result.thoughts = thoughts;
+    return result;
+  } catch (err) {
+    think("error", `Application automation error: ${err.message}`);
+    return {
+      success: false,
+      status: "FAILED",
+      confirmation: null,
+      error: err.message,
+      steps: [],
+      thoughts,
+      applyMethod: job.applyMethod || "unknown",
+      applyUrl: page.url() || job.url,
+    };
   }
 }
 
 export default {
   searchLinkedInJobs,
   applyLinkedInEasyApply,
+  applyLinkedInExternalApply,
+  applyToLinkedInJob,
   extractSkillsFromText,
 };

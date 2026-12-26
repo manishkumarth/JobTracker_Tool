@@ -29,11 +29,16 @@ const agentSessionSchema = new mongoose.Schema(
     currentJob: {
       type: { type: String }, // "discovery", "matching", "application", "idle"
       jobId: { type: mongoose.Schema.Types.ObjectId, ref: "AgentJob" },
+      jobTitle: { type: String },
+      company: { type: String },
       portal: { type: String },
       url: { type: String },
+      applyMethod: { type: String },
       progress: { type: Number, default: 0 },
       step: { type: String },
+      thought: { type: String },
       startedAt: { type: Date },
+      updatedAt: { type: Date },
     },
 
     // Pending tasks for the local agent to execute
@@ -46,6 +51,7 @@ const agentSessionSchema = new mongoose.Schema(
         location: { type: String },
         maxResults: { type: Number, default: 20 },
         jobId: { type: mongoose.Schema.Types.ObjectId, ref: "AgentJob" },
+        applyMethod: { type: String },
         createdAt: { type: Date, default: Date.now },
       },
     ],
@@ -96,6 +102,21 @@ const agentJobSchema = new mongoose.Schema(
     hrName: { type: String, default: "" },
     hrEmail: { type: String, default: "" },
     hrPhone: { type: String, default: "" },
+
+    // Apply flow
+    applyMethod: { type: String, enum: ["easy_apply", "external", "unknown"], default: "unknown" },
+    hasEasyApply: { type: Boolean, default: false },
+    hasExternalApply: { type: Boolean, default: false },
+    externalApplyUrl: { type: String, default: "" },
+
+    // Agent thinking / reasoning log for this job
+    thoughts: [
+      {
+        step: { type: String, default: "" },
+        message: { type: String, default: "" },
+        at: { type: Date, default: Date.now },
+      },
+    ],
 
     // Matching
     matchScore: { type: Number, default: null },
